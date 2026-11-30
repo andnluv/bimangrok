@@ -1,0 +1,245 @@
+// 비망록 · DIARY — SillyTavern 장기기억·요약 확장 (v0.1 뼈대)
+import { KEY, VERSION, loadSettings } from './src/settings.js';
+import { openDiary, writeFile } from './src/store.js';
+import { Recorder } from './src/recorder.js';
+import { plan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
+import { readYeokrin } from './src/preset.js';
+import { DiaryWindow } from './src/ui.js';
+
+const TAG = '[비망록]';
+const ctx = () => SillyTavern.getContext();
+const state = {
+    settings: null, diary: null, chatId: null, loading: null, message: '',
+    pending: null, backlogWarned: new Set(), staleWarned: false,
+};
+
+function notify(type, msg, detail) {
+    if (detail) console.warn(TAG, msg, detail);
+    const body = detail ? `${msg}\n${String(detail).slice(0, 200)}` : msg;
+    globalThis.toastr?.[type]?.(body, '비망록', { timeOut: type === 'error' ? 12000 : 6000, extendedTimeOut: 4000 });
+}
+
+async function saveDiary(diary) {
+    try { await writeFile(ctx(), diary); } catch (e) { notify('error', '기억 파일 저장 실패', e?.message || e); throw e; }
+}
+
+const recorder = new Recorder({
+    getCtx: ctx, getSettings: () => state.settings, save: saveDiary,
+    onChange: () => { if (ui.isOpen) ui.render(); }, notify,
+});
+
+// ---------- 채팅 열기 ----------
+async function askMoved(oldChat, newChat) {
+    const c = ctx();
+    const html = `<h3>비망록</h3><p>이 채팅의 기억은 다른 채팅 이름(<b>${escapeHtml(oldChat)}</b>)에서 만들어졌습니다.</p>
+<p><b>분기</b>라면 기억을 복사해 이 채팅 전용으로 새로 만들고, <b>이름을 바꾼</b> 것이라면 기억을 이 채팅으로 옮깁니다.</p><p>창을 닫으면 이번에는 비망록을 쓰지 않습니다.</p>`;
+    const r = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: '분기: 복사', cancelButton: '이름 변경: 옮기기' });
+    return r === 1 ? 'copy' : r === 0 ? 'move' : null;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]); }
+
+async function loadChat() {
+    const c = ctx();
+    clearPrompts(c);
+    recorder.stop();
+    state.diary = null; state.pending = null; state.staleWarned = false;
+    state.chatId = c.getCurrentChatId?.() || null;
+    state.message = '';
+    if (!state.chatId) { ui.render(); return; }
+    const mine = state.chatId;
+    state.loading = (async () => {
+        try {
+            const res = await openDiary(c, askMoved);
+            if (ctx().getCurrentChatId?.() !== mine) return;
+            if (!res) { state.message = '이번에는 이 채팅에서 비망록을 쓰지 않습니다. 채팅을 다시 열면 다시 묻습니다.'; return; }
+            state.diary = res.diary;
+            const stale = recorder.resolve(state.diary);
+            if (stale) warnStale(stale);
+        } catch (e) {
+            state.message = `기억을 불러오지 못했습니다: ${e?.message || e}`;
+            notify('error', '기억을 불러오지 못했습니다', e?.message || e);
+        } finally { state.loading = null; ui.render(); refreshPending(); }
+    })();
+    await state.loading;
+}
+
+function warnStale(n) {
+    if (state.staleWarned) return;
+    state.staleWarned = true;
+    notify('warning', `기록된 메시지 중 바뀐 곳이 있어 기록 ${n}개를 '원문이 바뀜'으로 표시했습니다. 그 구간은 다시 기록하기 전까지 원문을 빼지 않습니다.`);
+}
+
+async function refreshPending() {
+    if (!state.diary) return;
+    try { state.pending = await recorder.pending(state.diary); } catch { state.pending = null; }
+    if (ui.isOpen) ui.render();
+}
+
+// ---------- 메시지 변화 ----------
+async function onChanged() {
+    if (!state.diary) return;
+    const n = recorder.resolve(state.diary);
+    if (n) { warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } }
+    refreshPending();
+}
+
+let autoTimer = null;
+function onSent() {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(autoRecord, 800);
+}
+
+async function autoRecord() {
+    if (!state.settings.enabled || recorder.running) return;
+    if (state.loading) await state.loading;
+    if (!state.diary) return;
+    const p = await recorder.pending(state.diary);
+    state.pending = p;
+    const size = state.settings.record.batchTokens;
+    if (p.tokens < size) { if (ui.isOpen) ui.render(); return; }
+    if (p.tokens > size * state.settings.record.autoLimitBatches) {
+        if (!state.backlogWarned.has(state.chatId)) {
+            state.backlogWarned.add(state.chatId);
+            notify('info', `아직 기록 안 된 원문이 약 ${p.tokens.toLocaleString()}토큰입니다. 요술봉 → 비망록 → [밀린 기록 모두]로 시작하세요. 자동 기록은 이 양이 줄면 다시 움직입니다.`);
+        }
+        if (ui.isOpen) ui.render();
+        return;
+    }
+    await recorder.run(state.diary, { force: false });
+    refreshPending();
+}
+
+// ---------- 생성 가로채기 ----------
+const tokenCache = new Map();
+async function count(text) {
+    const k = text.length + ':' + text.slice(0, 64) + text.slice(-64);
+    if (tokenCache.has(k)) return tokenCache.get(k);
+    let n;
+    try { n = await ctx().getTokenCountAsync(text); } catch { n = Math.ceil(text.length / 2.5); }
+    if (tokenCache.size > 4000) tokenCache.clear();
+    tokenCache.set(k, n);
+    return n;
+}
+
+/** prompt 사본의 각 메시지가 채팅의 몇 번인지 맞춥니다. 어긋나면 null(이번에는 빼지 않음). */
+function mapIndexes(prompt, chat) {
+    const visible = [];
+    chat.forEach((m, i) => { if (!m.is_system) visible.push(i); });
+    if (prompt.length > visible.length) return null;
+    const idx = visible.slice(0, prompt.length);
+    for (let k = 0; k < prompt.length; k++) if ((prompt[k]?.send_date ?? null) !== (chat[idx[k]]?.send_date ?? null)) return null;
+    return idx;
+}
+
+async function buildInjection(prompt, origIndex) {
+    const c = ctx(), s = state.settings, d = state.diary;
+    const p = await plan({ prompt, origIndex, covered: recorder.coverage(d), entries: d.entries, settings: s, count });
+    const lang = headerLang(c, s);
+    const header = HEADER_OF(lang.lang);
+    const last = s.inject.scene ? lastEntry(d.entries) : null;
+    const scene = last ? sceneBlock(last) : '';
+    return { plan: p, lang, header, scene };
+}
+const HEADER_OF = lang => HEADER[lang] || HEADER.en;
+
+globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type) {
+    const c = ctx();
+    try {
+        clearPrompts(c);
+        if (!state.settings?.enabled || type === 'quiet') return;
+        if (state.loading) await state.loading;
+        if (!state.diary || !state.diary.entries.length) return;
+        const origIndex = mapIndexes(chat, c.chat || []);
+        if (!origIndex) { console.warn(TAG, '프롬프트와 채팅 번호가 맞지 않아 이번에는 원문을 빼지 않습니다'); return; }
+        // 이벤트를 놓친 편집이 있어도 바뀐 구간의 원문은 빼지 않도록, 보내기 직전에 한 번 더 맞춰 봅니다.
+        const stale = recorder.resolve(state.diary);
+        if (stale) { warnStale(stale); saveDiary(state.diary).catch(() => {}); }
+        const r = await buildInjection(chat, origIndex);
+        if (r.plan.cut > 0) chat.splice(0, r.plan.cut);
+        if (r.plan.story) c.setExtensionPrompt(KEYS.story, `${r.header}\n${r.plan.story}`, 1, chat.length, false, 0);
+        if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
+    } catch (e) {
+        console.error(TAG, '주입 계산 오류', e);
+        notify('error', '주입 계산 중 오류가 나 이번 요청에는 비망록을 넣지 않았습니다', e?.message || e);
+        clearPrompts(c);
+    }
+};
+
+// ---------- 창에서 쓰는 동작 ----------
+const app = {
+    ctx, settings: () => state.settings, diary: () => state.diary,
+    saveSettings: () => ctx().saveSettingsDebounced(),
+    onToggle: () => { ctx().saveSettingsDebounced(); if (!state.settings.enabled) { recorder.stop(); clearPrompts(ctx()); } },
+    refreshPending,
+    status: () => {
+        const d = state.diary, p = state.pending, size = state.settings.record.batchTokens;
+        const backlog = !!(p && p.tokens > size * state.settings.record.autoLimitBatches);
+        return {
+            chatId: state.chatId, ready: !!d, message: state.message,
+            entries: d?.entries.filter(e => !e.empty).length || 0, stale: d?.entries.filter(e => e.stale).length || 0,
+            pending: p, backlog, backlogCalls: p ? Math.ceil(p.tokens / size) : 0,
+            running: recorder.running, progress: recorder.progress,
+        };
+    },
+    runNow: async ({ force, all }) => {
+        if (!state.diary || recorder.running) return;
+        const n = await recorder.run(state.diary, { force: !!force, max: all || force ? Infinity : 1 });
+        if (n) notify('success', `기록 ${n}개를 썼습니다.`);
+        else if (!recorder.running && !recorder.lastError) {
+            const p = await recorder.pending(state.diary);
+            if (!p.count) notify('info', '기록할 메시지가 없습니다. 마지막 유저 메시지 앞까지만 기록합니다.');
+            else if (!force) notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.');
+        }
+        refreshPending();
+    },
+    stop: () => recorder.stop(),
+    editEntry: async (id, summary) => {
+        const e = state.diary?.entries.find(x => x.id === id);
+        if (!e || !summary.trim()) return;
+        e.summary = summary.trim(); e.edited = true;
+        try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
+    },
+    deleteEntry: async id => {
+        const c = ctx();
+        const ok = await c.callGenericPopup('<p>이 기록을 지울까요? 그 구간은 아직 기록 안 된 상태로 돌아가 다음 기록 때 다시 씁니다.</p>', c.POPUP_TYPE.CONFIRM, '', { okButton: '지우기', cancelButton: '취소' });
+        if (ok !== 1 || !state.diary) return;
+        state.diary.entries = state.diary.entries.filter(x => x.id !== id);
+        try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
+        ui.render(); refreshPending();
+    },
+    rerecord: async id => {
+        if (!state.diary || recorder.running) return;
+        state.diary.entries = state.diary.entries.filter(x => x.id !== id);
+        ui.render();
+        await recorder.run(state.diary, { force: true, max: 1 });
+        refreshPending();
+    },
+    preview: async () => {
+        if (state.loading) await state.loading;
+        if (!state.diary) throw new Error(state.message || '채팅을 열어 주세요.');
+        const c = ctx(), chat = c.chat || [];
+        const stale = recorder.resolve(state.diary);
+        if (stale) { warnStale(stale); saveDiary(state.diary).catch(() => {}); }
+        const prompt = [], origIndex = [];
+        chat.forEach((m, i) => { if (!m.is_system) { prompt.push(m); origIndex.push(i); } });
+        const r = await buildInjection(prompt, origIndex);
+        return {
+            plan: r.plan, lang: r.lang, header: r.header, depth: Math.max(0, prompt.length - r.plan.cut),
+            scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c),
+        };
+    },
+};
+const ui = new DiaryWindow(app);
+
+// ---------- 시작 ----------
+(function init() {
+    const c = ctx();
+    state.settings = loadSettings(c);
+    const ev = c.eventSource, T = c.eventTypes || c.event_types;
+    ev.on(T.CHAT_CHANGED, () => { loadChat(); });
+    ev.on(T.MESSAGE_SENT, onSent);
+    for (const t of [T.MESSAGE_EDITED, T.MESSAGE_SWIPED, T.MESSAGE_DELETED, T.MESSAGE_SWIPE_DELETED]) if (t) ev.on(t, () => onChanged());
+    ui.registerMenu();
+    console.info(TAG, `v${VERSION} 준비됨 (설정 키: ${KEY})`);
+    if (c.getCurrentChatId?.()) loadChat();
+})();

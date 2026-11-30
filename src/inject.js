@@ -1,0 +1,95 @@
+// 주입 — 확장의 깊이 주입만 씁니다(프리셋은 건드리지 않음).
+// ① 장면 요약: 원문 유지 범위 밖으로 빠진 메시지의 기록을, 남은 원문 바로 위(채팅 기록 맨 앞)에 넣습니다.
+// ③ 마지막 장면 상태: 가장 최근 기록의 장면 상태를 낮은 깊이에 넣습니다(기본 꺼짐).
+// 원문 빼기는 생성 가로채기(generate_interceptor)에서 이번 요청의 프롬프트 사본에서만 합니다. 채팅 파일은 그대로입니다.
+import { readYeokrin, detectLang } from './preset.js';
+
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene' };
+const IN_CHAT = 1, SYSTEM = 0;
+
+export const HEADER = {
+    ko: '[참고용 기록입니다. 기록은 영어지만 응답은 한국어로 쓰세요.]',
+    ja: '[参考用の記録です。記録は英語ですが、応答は日本語で書いてください。]',
+    zh: '[以下为参考记录。记录为英文，请用中文回复。]',
+    en: '[Reference record only. Write the response in English.]',
+};
+
+export function headerLang(ctx, settings) {
+    if (settings.inject.headerLang !== 'auto') return { lang: settings.inject.headerLang, from: '설정' };
+    const yr = readYeokrin(ctx);
+    if (yr.lang) return { lang: yr.lang, from: '역린 언어 토글' };
+    const chat = ctx.chat || [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const m = chat[i];
+        if (m?.is_user && !m.is_system) { const l = detectLang(m.mes); if (l) return { lang: l, from: '유저 입력 언어' }; break; }
+    }
+    return { lang: 'en', from: '기본값' };
+}
+
+export function clearPrompts(ctx) {
+    for (const k of Object.values(KEYS)) ctx.setExtensionPrompt(k, '', IN_CHAT, 0);
+}
+
+function entryBlock(e) {
+    const q = (e.quotes || []).length ? `\nRemembered lines: ${e.quotes.join(' / ')}` : '';
+    return `### #${e.from.i}–#${e.to.i} · ${e.title}\n${e.summary}${q}`;
+}
+
+export function sceneBlock(e) {
+    const s = e?.state || {};
+    const rows = [['Location', s.location], ['Time', s.time], ['Present', (s.present || []).join(', ')], ['In progress', s.ongoing]].filter(([, v]) => v);
+    if (!rows.length) return '';
+    return `<last_recorded_scene as_of="#${e.to.i}">\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\nNewer messages override this.\n</last_recorded_scene>`;
+}
+
+/**
+ * 이번 요청에서 무엇을 뺄지·넣을지 계산합니다.
+ * @param {object} p
+ * @param {{mes:string, send_date?:any}[]} p.prompt  프롬프트에 들어갈 메시지 사본(가로채기의 chat)
+ * @param {number[]} p.origIndex  prompt[k]의 채팅 원래 번호
+ * @param {Uint8Array} p.covered  기록으로 덮인 원래 번호
+ * @param {object[]} p.entries
+ * @param {object} p.settings
+ * @param {(t:string)=>Promise<number>} p.count
+ */
+export async function plan({ prompt, origIndex, covered, entries, settings, count }) {
+    const keep = settings.keep.tokens;
+    const out = { cut: 0, keptTokens: 0, story: '', storyTokens: 0, storyEntries: 0, droppedFrom: null, droppedTo: null, blockedBy: null, keep };
+    let keepStart = 0;
+    if (keep) {
+        let sum = 0;
+        keepStart = prompt.length;
+        for (let k = prompt.length - 1; k >= 0; k--) {
+            const t = await count(String(prompt[k].mes ?? ''));
+            if (sum + t > keep && k < prompt.length - 2) break; // 최근 두 메시지는 항상 남깁니다
+            sum += t; keepStart = k;
+        }
+        out.keptTokens = sum;
+    }
+    let cut = keepStart;
+    for (let k = 0; k < keepStart; k++) if (!covered[origIndex[k]]) { cut = k; out.blockedBy = origIndex[k]; break; }
+    out.cut = cut;
+    if (cut > 0) { out.droppedFrom = origIndex[0]; out.droppedTo = origIndex[cut - 1]; }
+    if (!settings.inject.story || cut === 0) return out;
+    const boundary = origIndex[cut - 1];
+    const pool = entries.filter(e => !e.stale && !e.empty && e.from.i <= boundary).sort((a, b) => a.from.i - b.from.i);
+    const picked = [];
+    let budget = settings.inject.storyBudget, used = 0;
+    for (let j = pool.length - 1; j >= 0; j--) {
+        const t = await count(entryBlock(pool[j]));
+        if (used + t > budget) break;
+        used += t; picked.unshift(pool[j]);
+    }
+    if (picked.length) {
+        const omitted = pool.length - picked.length;
+        out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(entryBlock).join('\n\n')}\n</story_record>`;
+        out.storyTokens = used; out.storyEntries = picked.length;
+    }
+    return out;
+}
+
+export function lastEntry(entries) {
+    let best = null;
+    for (const e of entries) if (!e.stale && !e.empty && (!best || e.to.i > best.to.i)) best = e;
+    return best;
+}
