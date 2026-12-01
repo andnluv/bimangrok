@@ -1,6 +1,6 @@
 // 비망록 내부 시험 — SillyTavern 컨텍스트를 흉내 내고 시나리오별로 확인합니다.
 // 실행: node tests/internal.mjs (SillyTavern 없이 모의 컨텍스트로 돌립니다)
-const R = new URL('..', import.meta.url).pathname.replace(//$/, '');
+const R = decodeURIComponent(new URL('..', import.meta.url).pathname).replace(/\/$/, '');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let passed = 0, failed = 0; const fails = [];
 function ok(cond, name, extra = '') { if (cond) passed++; else { failed++; fails.push(`${name} ${extra}`); console.log('  ✗', name, extra); } }
