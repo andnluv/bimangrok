@@ -1,7 +1,7 @@
 // 주입 — 확장의 깊이 주입만 씁니다(프리셋은 건드리지 않음).
 // ① 장면 요약: 원문 유지 범위 밖으로 빠진 메시지의 기록을, 남은 원문 바로 위(채팅 기록 맨 앞)에 넣습니다.
 // ③ 마지막 장면 상태: 가장 최근 기록의 장면 상태를 낮은 깊이에 넣습니다(기본 꺼짐).
-// 원문 빼기는 생성 가로채기(generate_interceptor)에서 이번 요청의 프롬프트 사본에서만 합니다. 채팅 파일은 그대로입니다.
+// 오래된 원문은 생성 시작 때 채팅에서 실제로 숨기고(is_system, 숨김 표시), 비망록이 숨긴 것만 비망록이 다시 풉니다.
 import { readYeokrin, detectLang } from './preset.js';
 
 export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene' };
@@ -43,48 +43,54 @@ export function sceneBlock(e) {
 }
 
 /**
- * 이번 요청에서 무엇을 뺄지·넣을지 계산합니다.
+ * 숨길 범위를 계산합니다. 원문 유지 범위(토큰)보다 오래되고, 앞에서부터 끊김 없이 기록으로 덮인 이야기 메시지만 숨깁니다.
  * @param {object} p
- * @param {{mes:string, send_date?:any}[]} p.prompt  프롬프트에 들어갈 메시지 사본(가로채기의 chat)
- * @param {number[]} p.origIndex  prompt[k]의 채팅 원래 번호
- * @param {Uint8Array} p.covered  기록으로 덮인 원래 번호
- * @param {object[]} p.entries
+ * @param {object[]} p.chat  채팅 전체
+ * @param {(m:object)=>boolean} p.isStory
+ * @param {Uint8Array} p.covered
  * @param {object} p.settings
  * @param {(t:string)=>Promise<number>} p.count
  */
-export async function plan({ prompt, origIndex, covered, entries, settings, count }) {
+export async function hidePlan({ chat, isStory, covered, settings, count }) {
     const keep = settings.keep.tokens;
-    const out = { cut: 0, keptTokens: 0, story: '', storyTokens: 0, storyEntries: 0, droppedFrom: null, droppedTo: null, blockedBy: null, keep };
-    let keepStart = 0;
-    if (keep) {
-        let sum = 0;
-        keepStart = prompt.length;
-        for (let k = prompt.length - 1; k >= 0; k--) {
-            const t = await count(String(prompt[k].mes ?? ''));
-            if (sum + t > keep && k < prompt.length - 2) break; // 최근 두 메시지는 항상 남깁니다
-            sum += t; keepStart = k;
-        }
-        out.keptTokens = sum;
+    const story = [];
+    chat.forEach((m, i) => { if (isStory(m)) story.push(i); });
+    const out = { desired: new Set(), keep, keptTokens: 0, blockedBy: null, from: null, to: null };
+    if (!settings.enabled || !keep) return out;
+    let sum = 0, keepStart = story.length;
+    for (let k = story.length - 1; k >= 0; k--) {
+        const t = await count(String(chat[story[k]].mes ?? ''));
+        if (sum + t > keep && k < story.length - 2) break; // 최근 두 메시지는 항상 남깁니다
+        sum += t; keepStart = k;
     }
-    let cut = keepStart;
-    for (let k = 0; k < keepStart; k++) if (!covered[origIndex[k]]) { cut = k; out.blockedBy = origIndex[k]; break; }
-    out.cut = cut;
-    if (cut > 0) { out.droppedFrom = origIndex[0]; out.droppedTo = origIndex[cut - 1]; }
-    if (!settings.inject.story || cut === 0) return out;
-    const boundary = origIndex[cut - 1];
+    out.keptTokens = sum;
+    for (let k = 0; k < keepStart; k++) {
+        const i = story[k];
+        if (!covered[i]) { out.blockedBy = i; break; }
+        out.desired.add(i);
+    }
+    if (out.desired.size) { out.from = story[0]; out.to = Math.max(...out.desired); }
+    return out;
+}
+
+/**
+ * ① 장면 요약 — boundary(숨긴 마지막 메시지 번호)까지 걸친 기록을 최근 것부터 예산 안에서 고릅니다.
+ */
+export async function storyPlan({ entries, boundary, settings, count }) {
+    const out = { story: '', storyTokens: 0, storyEntries: 0 };
+    if (!settings.inject.story || boundary === null || boundary < 0) return out;
     const pool = entries.filter(e => !e.stale && !e.empty && e.from.i <= boundary).sort((a, b) => a.from.i - b.from.i);
     const picked = [];
-    let budget = settings.inject.storyBudget, used = 0;
+    let used = 0;
     for (let j = pool.length - 1; j >= 0; j--) {
         const t = await count(entryBlock(pool[j]));
-        if (used + t > budget) break;
+        if (used + t > settings.inject.storyBudget) break;
         used += t; picked.unshift(pool[j]);
     }
-    if (picked.length) {
-        const omitted = pool.length - picked.length;
-        out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(entryBlock).join('\n\n')}\n</story_record>`;
-        out.storyTokens = used; out.storyEntries = picked.length;
-    }
+    if (!picked.length) return out;
+    const omitted = pool.length - picked.length;
+    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(entryBlock).join('\n\n')}\n</story_record>`;
+    out.storyTokens = used; out.storyEntries = picked.length;
     return out;
 }
 

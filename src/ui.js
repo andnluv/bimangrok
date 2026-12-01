@@ -84,10 +84,10 @@ export class DiaryWindow {
         const card = h('section', { class: 'bmr-card bmr-status' },
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '기록'), h('span', {}, `${st.entries}개${st.stale ? ` · 원문이 바뀐 기록 ${st.stale}개` : ''}`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '아직 기록 안 됨'), h('span', {}, st.pending ? `메시지 ${fmt(st.pending.count)}개 · 약 ${fmt(st.pending.tokens)}토큰` : '계산 중')),
-            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰` : '미설정 — 원문을 빼지 않습니다')),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰 · 숨긴 원문 ${fmt(st.hidden)}개` : `미설정 — 숨기지 않습니다${st.hidden ? ` (남은 숨김 ${fmt(st.hidden)}개는 곧 풉니다)` : ''}`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '사서'), h('span', {}, profileName(this.app.ctx(), s.librarian.profileId) + (s.librarian.fallbackProfileId ? ` → ${profileName(this.app.ctx(), s.librarian.fallbackProfileId)}` : ''))));
         if (!s.enabled) card.append(h('p', { class: 'bmr-note bmr-warn' }, '비망록이 꺼져 있습니다. 설정 탭에서 켜면 기록과 주입이 시작됩니다.'));
-        if (!s.keep.tokens) card.append(h('p', { class: 'bmr-note' }, '원문 유지 범위를 설정 탭에 토큰 수로 넣으면, 그보다 오래된 원문은 프롬프트에서 빠지고 기록이 대신 들어갑니다. 비워 두면 기록만 쌓입니다.'));
+        if (!s.keep.tokens) card.append(h('p', { class: 'bmr-note' }, '원문 유지 범위를 설정 탭에 토큰 수로 넣으면, 그보다 오래되고 기록된 원문을 채팅에서 숨기고 기록이 대신 들어갑니다. 비워 두면 기록만 쌓입니다.'));
         if (st.backlog) card.append(h('p', { class: 'bmr-note bmr-warn' }, `밀린 기록이 많아 자동 기록을 멈췄습니다. 아래 [밀린 기록 모두]로 시작하세요. 사서 호출은 약 ${fmt(st.backlogCalls)}회입니다.`));
         const actions = h('div', { class: 'bmr-actions' });
         if (st.running) {
@@ -148,21 +148,22 @@ export class DiaryWindow {
         const wrap = h('div', { class: 'bmr-stack' }, h('div', { class: 'bmr-actions' }, btn('다시 계산', () => this.runPreview(), { ic: 'refresh' })));
         if (!d || d.loading) { wrap.append(h('p', { class: 'bmr-empty' }, '계산 중입니다.')); return wrap; }
         if (d.error) { wrap.append(h('p', { class: 'bmr-empty bmr-warn' }, d.error)); return wrap; }
-        const p = d.plan;
+        const hp = d.hide, sp = d.sp;
         const yr = d.yeokrin;
         wrap.append(h('section', { class: 'bmr-card' },
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '머리말 언어'), h('span', {}, `${d.lang.lang} (${d.lang.from})`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '역린'), h('span', {}, yr.found ? `감지 · 켜진 토글 ${yr.ids.length}개` : '감지 안 됨')),
             yr.found ? h('p', { class: 'bmr-note' }, `언어 ${yr.lang || '없음'} · 선택지 ${yr.choices ? '켬' : '끔'} · 사건 줄이기 ${yr.slowEvents ? '켬' : '끔'} · NPC 주도 ${yr.npcLead ? '켬' : '끔'} · 문서 삽입 ${yr.documents ? '켬' : '끔'}`) : null,
-            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '빠지는 원문'), h('span', {}, p.cut ? `#${p.droppedFrom}–#${p.droppedTo} (${fmt(p.cut)}개)` : '없음')),
-            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '남는 원문'), h('span', {}, p.keep ? `약 ${fmt(p.keptTokens)}토큰 / 설정 ${fmt(p.keep)}` : '전부(원문 유지 미설정)')),
-            p.blockedBy !== null ? h('p', { class: 'bmr-note bmr-warn' }, `#${p.blockedBy}부터는 아직 기록이 없어 원문을 남겼습니다. 기록이 쌓이면 더 뺍니다.`) : null,
-            h('p', { class: 'bmr-note' }, '지금 채팅 기준의 근사치입니다. 실제 요청에서는 정규식이 적용된 원문으로 다시 계산합니다.')));
-        wrap.append(this.block('① 장면 요약', p.story, p.storyTokens, `기록 ${p.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '지금 비망록이 숨긴 원문'), h('span', {}, `${fmt(d.nowHidden)}개`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 생성 때 숨길 범위'), h('span', {}, hp.desired.size ? `#${hp.from}–#${hp.to} (${fmt(hp.desired.size)}개)` : '없음')),
+            hp.hid || hp.shown ? h('p', { class: 'bmr-note' }, `다음 생성 때 ${[hp.hid ? `${fmt(hp.hid)}개를 더 숨깁니다` : '', hp.shown ? `${fmt(hp.shown)}개를 다시 풉니다` : ''].filter(Boolean).join(' · ')}.`) : null,
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '남는 원문'), h('span', {}, hp.keep ? `약 ${fmt(hp.keptTokens)}토큰 / 설정 ${fmt(hp.keep)}` : '전부(원문 유지 미설정)')),
+            hp.blockedBy !== null ? h('p', { class: 'bmr-note bmr-warn' }, `#${hp.blockedBy}부터는 아직 기록이 없어 숨기지 않습니다. 기록이 쌓이면 더 숨깁니다.`) : null,
+            h('p', { class: 'bmr-note' }, '숨김은 생성을 시작할 때 맞춥니다. 비망록이 숨긴 메시지만 비망록이 다시 풀고, 직접 숨긴 메시지는 건드리지 않습니다.')));
+        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
         wrap.append(this.block('③ 마지막 장면 상태', d.scene, d.sceneTokens, `깊이 ${this.app.settings().inject.sceneDepth}`, d.header));
         return wrap;
     }
-
     block(title, text, tokens, sub, header) {
         return h('section', { class: 'bmr-card' },
             h('div', { class: 'bmr-entry-head' }, h('strong', {}, title), h('span', { class: 'bmr-meta' }, text ? `${fmt(tokens)}토큰 · ${sub}` : '넣지 않음')),
@@ -220,7 +221,7 @@ export class DiaryWindow {
                     ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),
             section('원문 유지',
                 field('원문 유지 범위 (토큰)', numInput(s.keep.tokens, v => { s.keep.tokens = v === '' ? null : Math.max(1000, Math.round(Number(v)) || 0) || null; }, { min: 1000, max: 1000000, step: 1000, placeholder: '비워 두면 원문을 빼지 않음' }),
-                    '최근 원문을 이 토큰 수만큼 그대로 보내고, 그보다 오래된 원문은 이번 요청의 프롬프트에서만 뺍니다(채팅 파일은 그대로). 기록이 없는 원문은 빼지 않습니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.')),
+                    '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.')),
             section('주입',
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),

@@ -1,8 +1,8 @@
 // 비망록 · DIARY — SillyTavern 장기기억·요약 확장 (v0.1 뼈대)
 import { KEY, VERSION, loadSettings } from './src/settings.js';
 import { openDiary, writeFile } from './src/store.js';
-import { Recorder } from './src/recorder.js';
-import { plan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
+import { Recorder, isStory, HIDE_FLAG } from './src/recorder.js';
+import { hidePlan, storyPlan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
 
@@ -66,7 +66,7 @@ async function loadChat() {
 function warnStale(n) {
     if (state.staleWarned) return;
     state.staleWarned = true;
-    notify('warning', `기록된 메시지 중 바뀐 곳이 있어 기록 ${n}개를 '원문이 바뀜'으로 표시했습니다. 그 구간은 다시 기록하기 전까지 원문을 빼지 않습니다.`);
+    notify('warning', `기록된 메시지 중 바뀐 곳이 있어 기록 ${n}개를 '원문이 바뀜'으로 표시했습니다. 그 구간은 다시 기록하기 전까지 숨기지 않습니다(이미 숨겼으면 풉니다).`);
 }
 
 async function refreshPending() {
@@ -79,7 +79,7 @@ async function refreshPending() {
 async function onChanged() {
     if (!state.diary) return;
     const n = recorder.resolve(state.diary);
-    if (n) { warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } }
+    if (n) { warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } reconcileSoon(); }
     refreshPending();
 }
 
@@ -121,26 +121,63 @@ async function count(text) {
     return n;
 }
 
-/** prompt 사본의 각 메시지가 채팅의 몇 번인지 맞춥니다. 어긋나면 null(이번에는 빼지 않음). */
-function mapIndexes(prompt, chat) {
-    const visible = [];
-    chat.forEach((m, i) => { if (!m.is_system) visible.push(i); });
-    if (prompt.length > visible.length) return null;
-    const idx = visible.slice(0, prompt.length);
-    for (let k = 0; k < prompt.length; k++) if ((prompt[k]?.send_date ?? null) !== (chat[idx[k]]?.send_date ?? null)) return null;
-    return idx;
+// ---------- 실제 숨김 ----------
+// 비망록이 숨긴 메시지에는 extra.bimangrok_hidden 표시를 남깁니다. 다시 풀 때는 이 표시가 있는 것만 풉니다.
+// 사용자가 직접 숨긴 메시지(/hide)는 건드리지 않고, 기록 대상에서도 빠집니다.
+function lastHidden(chat) {
+    for (let i = chat.length - 1; i >= 0; i--) if (chat[i]?.is_system && chat[i]?.extra?.[HIDE_FLAG] === true) return i;
+    return null;
+}
+function setHidden(i, m, hide) {
+    m.is_system = hide;
+    if (hide) { m.extra = m.extra || {}; m.extra[HIDE_FLAG] = true; } else if (m.extra) delete m.extra[HIDE_FLAG];
+    document.querySelector?.(`.mes[mesid="${i}"]`)?.setAttribute('is_system', String(hide));
 }
 
-async function buildInjection(prompt, origIndex) {
+let reconcileChain = Promise.resolve();
+/** 숨김을 원하는 상태로 맞춥니다. dry면 계산만 합니다. */
+function reconcileHidden({ dry = false } = {}) {
+    const job = reconcileChain.then(async () => {
+        if (state.loading) await state.loading;
+        const c = ctx(), d = state.diary, chat = c.chat || [];
+        if (!d) return null;
+        const stale = recorder.resolve(d);
+        if (stale) { warnStale(stale); saveDiary(d).catch(() => {}); }
+        const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count });
+        let hid = 0, shown = 0;
+        chat.forEach((m, i) => {
+            const ours = m?.extra?.[HIDE_FLAG] === true, want = hp.desired.has(i);
+            if (want && !m.is_system) { hid++; if (!dry) setHidden(i, m, true); }
+            else if (!want && ours) { if (m.is_system) shown++; if (!dry) setHidden(i, m, false); }
+        });
+        hp.hid = hid; hp.shown = shown;
+        if (!dry && (hid || shown)) {
+            try { await c.saveChat(); } catch (e) { notify('error', '숨김 상태를 채팅에 저장하지 못했습니다', e?.message || e); }
+            if (shown) console.info(TAG, `숨김 ${shown}개를 풀었습니다`);
+        }
+        return hp;
+    });
+    reconcileChain = job.catch(() => {});
+    return job;
+}
+let reconcileTimer = null;
+const reconcileSoon = () => { clearTimeout(reconcileTimer); reconcileTimer = setTimeout(() => reconcileHidden().then(() => ui.isOpen && ui.render()).catch(e => notify('error', '숨김 정리 오류', e?.message || e)), 600); };
+
+async function onGenerationStarted(type, _opts, dryRun) {
+    if (dryRun || type === 'quiet' || !state.settings?.enabled) return;
+    try { await reconcileHidden(); } catch (e) { notify('error', '숨김 계산 중 오류가 나 이번에는 숨김을 바꾸지 않았습니다', e?.message || e); }
+}
+
+// ---------- 주입(생성 가로채기) ----------
+async function buildInjection(boundary) {
     const c = ctx(), s = state.settings, d = state.diary;
-    const p = await plan({ prompt, origIndex, covered: recorder.coverage(d), entries: d.entries, settings: s, count });
+    const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count });
     const lang = headerLang(c, s);
-    const header = HEADER_OF(lang.lang);
+    const header = HEADER[lang.lang] || HEADER.en;
     const last = s.inject.scene ? lastEntry(d.entries) : null;
     const scene = last ? sceneBlock(last) : '';
-    return { plan: p, lang, header, scene };
+    return { sp, lang, header, scene };
 }
-const HEADER_OF = lang => HEADER[lang] || HEADER.en;
 
 globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type) {
     const c = ctx();
@@ -149,14 +186,9 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
         if (!state.settings?.enabled || type === 'quiet') return;
         if (state.loading) await state.loading;
         if (!state.diary || !state.diary.entries.length) return;
-        const origIndex = mapIndexes(chat, c.chat || []);
-        if (!origIndex) { console.warn(TAG, '프롬프트와 채팅 번호가 맞지 않아 이번에는 원문을 빼지 않습니다'); return; }
-        // 이벤트를 놓친 편집이 있어도 바뀐 구간의 원문은 빼지 않도록, 보내기 직전에 한 번 더 맞춰 봅니다.
-        const stale = recorder.resolve(state.diary);
-        if (stale) { warnStale(stale); saveDiary(state.diary).catch(() => {}); }
-        const r = await buildInjection(chat, origIndex);
-        if (r.plan.cut > 0) chat.splice(0, r.plan.cut);
-        if (r.plan.story) c.setExtensionPrompt(KEYS.story, `${r.header}\n${r.plan.story}`, 1, chat.length, false, 0);
+        const r = await buildInjection(lastHidden(c.chat || []));
+        // 숨긴 메시지는 이미 chat(프롬프트 사본)에 없으므로, 깊이 = 남은 메시지 수 → 남는 원문 바로 위
+        if (r.sp.story) c.setExtensionPrompt(KEYS.story, `${r.header}\n${r.sp.story}`, 1, chat.length, false, 0);
         if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
     } catch (e) {
         console.error(TAG, '주입 계산 오류', e);
@@ -168,8 +200,9 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
 // ---------- 창에서 쓰는 동작 ----------
 const app = {
     ctx, settings: () => state.settings, diary: () => state.diary,
-    saveSettings: () => ctx().saveSettingsDebounced(),
-    onToggle: () => { ctx().saveSettingsDebounced(); if (!state.settings.enabled) { recorder.stop(); clearPrompts(ctx()); } },
+    // 원문 유지 범위·켜기를 바꾸면 숨김을 바로 다시 맞춥니다(비우거나 끄면 비망록이 숨긴 것을 모두 풉니다).
+    saveSettings: () => { ctx().saveSettingsDebounced(); reconcileSoon(); },
+    onToggle: () => { ctx().saveSettingsDebounced(); if (!state.settings.enabled) { recorder.stop(); clearPrompts(ctx()); } reconcileSoon(); },
     refreshPending,
     status: () => {
         const d = state.diary, p = state.pending, size = state.settings.record.batchTokens;
@@ -179,6 +212,7 @@ const app = {
             entries: d?.entries.filter(e => !e.empty).length || 0, stale: d?.entries.filter(e => e.stale).length || 0,
             pending: p, backlog, backlogCalls: p ? Math.ceil(p.tokens / size) : 0,
             running: recorder.running, progress: recorder.progress,
+            hidden: (ctx().chat || []).filter(m => m?.is_system && m.extra?.[HIDE_FLAG] === true).length,
         };
     },
     runNow: async ({ force, all }) => {
@@ -205,26 +239,26 @@ const app = {
         if (ok !== 1 || !state.diary) return;
         state.diary.entries = state.diary.entries.filter(x => x.id !== id);
         try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
-        ui.render(); refreshPending();
+        ui.render(); refreshPending(); reconcileSoon();
     },
     rerecord: async id => {
         if (!state.diary || recorder.running) return;
         state.diary.entries = state.diary.entries.filter(x => x.id !== id);
         ui.render();
         await recorder.run(state.diary, { force: true, max: 1 });
-        refreshPending();
+        refreshPending(); reconcileSoon();
     },
     preview: async () => {
         if (state.loading) await state.loading;
         if (!state.diary) throw new Error(state.message || '채팅을 열어 주세요.');
         const c = ctx(), chat = c.chat || [];
-        const stale = recorder.resolve(state.diary);
-        if (stale) { warnStale(stale); saveDiary(state.diary).catch(() => {}); }
-        const prompt = [], origIndex = [];
-        chat.forEach((m, i) => { if (!m.is_system) { prompt.push(m); origIndex.push(i); } });
-        const r = await buildInjection(prompt, origIndex);
+        const hp = await reconcileHidden({ dry: true });
+        const boundary = hp.desired.size ? Math.max(...hp.desired) : null;
+        const r = await buildInjection(boundary);
+        const nowHidden = chat.reduce((a, m) => a + (m?.is_system && m.extra?.[HIDE_FLAG] === true ? 1 : 0), 0);
+        const remaining = chat.filter(m => !m?.is_system).length - hp.hid + hp.shown;
         return {
-            plan: r.plan, lang: r.lang, header: r.header, depth: Math.max(0, prompt.length - r.plan.cut),
+            hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c),
         };
     },
@@ -238,6 +272,7 @@ const ui = new DiaryWindow(app);
     const ev = c.eventSource, T = c.eventTypes || c.event_types;
     ev.on(T.CHAT_CHANGED, () => { loadChat(); });
     ev.on(T.MESSAGE_SENT, onSent);
+    ev.on(T.GENERATION_STARTED, onGenerationStarted);
     for (const t of [T.MESSAGE_EDITED, T.MESSAGE_SWIPED, T.MESSAGE_DELETED, T.MESSAGE_SWIPE_DELETED]) if (t) ev.on(t, () => onChanged());
     ui.registerMenu();
     console.info(TAG, `v${VERSION} 준비됨 (설정 키: ${KEY})`);

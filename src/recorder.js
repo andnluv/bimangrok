@@ -2,10 +2,13 @@
 // - 메시지는 채팅 원래 번호(i)로 가리키고, 보낸 시각(send_date)을 같이 적어 두었다가 번호가 밀리면 시각으로 다시 찾습니다.
 // - 기록이 덮는 메시지의 정리된 원문 지문(hash)을 보관해, 원문이 바뀌면 그 기록을 '낡음'으로 표시합니다.
 // - 확정 범위: 마지막 유저 메시지 앞까지(리롤이 끝나고 다음 입력을 보낸 시점에 확정).
+// - 비망록이 숨긴 메시지도 이야기의 일부로 보고 기록·지문 계산에 넣습니다.
 import { cleanText, hash, parseRules } from './clean.js';
 import { writeRecord } from './librarian.js';
 
-const isVisible = m => m && !m.is_system;
+export const HIDE_FLAG = 'bimangrok_hidden';
+/** 이야기 메시지: 숨기지 않은 메시지 + 비망록이 숨긴 메시지(사용자가 직접 숨긴 메시지는 빠짐) */
+export const isStory = m => !!m && (!m.is_system || m.extra?.[HIDE_FLAG] === true);
 
 export class Recorder {
     /** @param {{getCtx:()=>any, getSettings:()=>any, save:(diary:object)=>Promise<void>, onChange:()=>void, notify:(type:string,msg:string,detail?:string)=>void}} o */
@@ -45,7 +48,7 @@ export class Recorder {
 
     rangeHash(chat, from, to, rules = this.rules()) {
         const parts = [];
-        for (let i = from; i <= to; i++) if (isVisible(chat[i])) parts.push(this.text(chat[i], rules));
+        for (let i = from; i <= to; i++) if (isStory(chat[i])) parts.push(this.text(chat[i], rules));
         return hash(parts.join('␞'));
     }
 
@@ -89,7 +92,7 @@ export class Recorder {
     /** 확정 한계(이 번호 앞까지만 기록) */
     confirmLimit() {
         const chat = this.getCtx().chat || [];
-        for (let i = chat.length - 1; i >= 0; i--) if (isVisible(chat[i]) && chat[i].is_user) return i;
+        for (let i = chat.length - 1; i >= 0; i--) if (isStory(chat[i]) && chat[i].is_user) return i;
         return 0;
     }
 
@@ -98,7 +101,7 @@ export class Recorder {
         const chat = this.getCtx().chat || [], covered = this.coverage(diary), limit = this.confirmLimit(), rules = this.rules();
         let count = 0, tokens = 0;
         for (let i = 0; i < limit; i++) {
-            if (!isVisible(chat[i]) || covered[i]) continue;
+            if (!isStory(chat[i]) || covered[i]) continue;
             count++; tokens += await this.tokens(this.text(chat[i], rules));
         }
         return { count, tokens, limit };
@@ -112,13 +115,13 @@ export class Recorder {
         const chat = this.getCtx().chat || [], covered = this.coverage(diary), limit = this.confirmLimit(), rules = this.rules();
         const size = this.getSettings().record.batchTokens;
         let start = -1;
-        for (let i = 0; i < limit; i++) if (isVisible(chat[i]) && !covered[i]) { start = i; break; }
+        for (let i = 0; i < limit; i++) if (isStory(chat[i]) && !covered[i]) { start = i; break; }
         if (start < 0) return null;
         const lines = [];
         let tokens = 0, end = start, full = false;
         for (let i = start; i < limit; i++) {
             const m = chat[i];
-            if (!isVisible(m)) continue;
+            if (!isStory(m)) continue;
             if (covered[i]) { full = true; break; } // 뒤가 이미 기록된 빈틈은 묶음이 덜 차도 채웁니다
             const t = this.text(m, rules);
             end = i;
