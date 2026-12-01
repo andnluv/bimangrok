@@ -23,7 +23,7 @@ export const DEFAULTS = Object.freeze({
     inject: {
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
         storyBudget: 6000,      // ① 최대 토큰
-        scene: false,           // ③ 마지막 장면 상태
+        scene: false,           // ③ 마지막 장면 상태 — v0.3에서 장면 상태를 따로 갱신할 때 켭니다(v0.1에서는 항상 꺼짐)
         sceneDepth: 2,
         headerLang: 'auto',     // auto | ko | ja | zh | en
     },
@@ -52,7 +52,7 @@ export function normalize(raw) {
         keep: { tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {
             story: I.story !== false, storyBudget: num(I.storyBudget, 500, 100000, 6000),
-            scene: !!I.scene, sceneDepth: num(I.sceneDepth, 0, 50, 2),
+            scene: false, sceneDepth: num(I.sceneDepth, 0, 50, 2),
             headerLang: ['auto', 'ko', 'ja', 'zh', 'en'].includes(I.headerLang) ? I.headerLang : 'auto',
         },
         ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper' },

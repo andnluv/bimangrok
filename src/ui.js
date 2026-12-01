@@ -161,7 +161,6 @@ export class DiaryWindow {
             hp.blockedBy !== null ? h('p', { class: 'bmr-note bmr-warn' }, `#${hp.blockedBy}부터는 아직 기록이 없어 숨기지 않습니다. 기록이 쌓이면 더 숨깁니다.`) : null,
             h('p', { class: 'bmr-note' }, '숨김은 생성을 시작할 때 맞춥니다. 비망록이 숨긴 메시지만 비망록이 다시 풀고, 직접 숨긴 메시지는 건드리지 않습니다.')));
         wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
-        wrap.append(this.block('③ 마지막 장면 상태', d.scene, d.sceneTokens, `깊이 ${this.app.settings().inject.sceneDepth}`, d.header));
         return wrap;
     }
     block(title, text, tokens, sub, header) {
@@ -226,9 +225,6 @@ export class DiaryWindow {
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),
                     '넘치면 오래된 기록부터 뺍니다. 장·권 요약으로 압축하는 기능은 v0.5에서 들어옵니다.'),
-                check(s.inject.scene, '③ 마지막 장면 상태 넣기', v => { s.inject.scene = v; }),
-                field('③ 깊이', numInput(s.inject.sceneDepth, v => { s.inject.sceneDepth = Number(v) || 0; }, { min: 0, max: 50 }),
-                    '가장 최근 기록의 장소·시간·함께 있는 인물입니다. 기록은 조금 뒤처지므로, 원문을 많이 남길 때는 꺼 두는 편이 안전합니다.'),
                 field('머리말 언어', lang, '주입 맨 앞에 "참고용 기록, 응답은 ○○어로" 한 줄을 이 언어로 붙입니다. 기록 본문은 영어입니다.')));
     }
 }
