@@ -7,6 +7,13 @@ import { cleanText, hash, parseRules } from './clean.js';
 import { writeRecord } from './librarian.js';
 
 export const HIDE_FLAG = 'bimangrok_hidden';
+
+/** 글자 수 기반 토큰 어림값: 한중일 글자는 1자≈1토큰, 나머지는 4자≈1토큰 */
+export function estimateTokens(text) {
+    const s = String(text || '');
+    const cjk = (s.match(/[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7a3]/g) || []).length;
+    return Math.ceil(cjk + (s.length - cjk) / 4);
+}
 /** 이야기 메시지: 숨기지 않은 메시지 + 비망록이 숨긴 메시지(사용자가 직접 숨긴 메시지는 빠짐) */
 export const isStory = m => !!m && (!m.is_system || m.extra?.[HIDE_FLAG] === true);
 
@@ -96,15 +103,18 @@ export class Recorder {
         return 0;
     }
 
-    /** 밀린 양: 확정 범위 안에서 덮이지 않은 메시지 수와 토큰 */
+    /**
+     * 밀린 양: 확정 범위 안에서 덮이지 않은 메시지 수와 토큰(어림값).
+     * 토크나이저는 메시지마다 서버에 묻기 때문에, 수천 개가 밀린 채팅에서 몇 분씩 걸리지 않도록 글자 수로 어림합니다.
+     */
     async pending(diary) {
         const chat = this.getCtx().chat || [], covered = this.coverage(diary), limit = this.confirmLimit(), rules = this.rules();
         let count = 0, tokens = 0;
         for (let i = 0; i < limit; i++) {
             if (!isStory(chat[i]) || covered[i]) continue;
-            count++; tokens += await this.tokens(this.text(chat[i], rules));
+            count++; tokens += estimateTokens(this.text(chat[i], rules));
         }
-        return { count, tokens, limit };
+        return { count, tokens, limit, estimated: true };
     }
 
     /**

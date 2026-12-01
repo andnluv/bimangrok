@@ -141,9 +141,12 @@ function reconcileHidden({ dry = false } = {}) {
         if (state.loading) await state.loading;
         const c = ctx(), d = state.diary, chat = c.chat || [];
         if (!d) return null;
+        const chatId = c.getCurrentChatId?.();
         const stale = recorder.resolve(d);
         if (stale) { warnStale(stale); saveDiary(d).catch(() => {}); }
         const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count });
+        // 계산하는 사이 다른 채팅으로 바뀌었으면 손대지 않습니다(SillyTavern은 같은 chat 배열을 다시 씁니다).
+        if (ctx().getCurrentChatId?.() !== chatId || state.diary !== d) return null;
         let hid = 0, shown = 0;
         chat.forEach((m, i) => {
             const ours = m?.extra?.[HIDE_FLAG] === true, want = hp.desired.has(i);
@@ -253,6 +256,7 @@ const app = {
         if (!state.diary) throw new Error(state.message || '채팅을 열어 주세요.');
         const c = ctx(), chat = c.chat || [];
         const hp = await reconcileHidden({ dry: true });
+        if (!hp) throw new Error('채팅이 바뀌었습니다. 다시 계산하세요.');
         const boundary = hp.desired.size ? Math.max(...hp.desired) : null;
         const r = await buildInjection(boundary);
         const nowHidden = chat.reduce((a, m) => a + (m?.is_system && m.extra?.[HIDE_FLAG] === true ? 1 : 0), 0);

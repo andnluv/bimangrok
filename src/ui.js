@@ -83,7 +83,7 @@ export class DiaryWindow {
         const s = this.app.settings();
         const card = h('section', { class: 'bmr-card bmr-status' },
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '기록'), h('span', {}, `${st.entries}개${st.stale ? ` · 원문이 바뀐 기록 ${st.stale}개` : ''}`)),
-            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '아직 기록 안 됨'), h('span', {}, st.pending ? `메시지 ${fmt(st.pending.count)}개 · 약 ${fmt(st.pending.tokens)}토큰` : '계산 중')),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '아직 기록 안 됨'), h('span', {}, st.pending ? `메시지 ${fmt(st.pending.count)}개 · 약 ${fmt(st.pending.tokens)}토큰(어림)` : '계산 중')),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰 · 숨긴 원문 ${fmt(st.hidden)}개` : `미설정 — 숨기지 않습니다${st.hidden ? ` (남은 숨김 ${fmt(st.hidden)}개는 곧 풉니다)` : ''}`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '사서'), h('span', {}, profileName(this.app.ctx(), s.librarian.profileId) + (s.librarian.fallbackProfileId ? ` → ${profileName(this.app.ctx(), s.librarian.fallbackProfileId)}` : ''))));
         if (!s.enabled) card.append(h('p', { class: 'bmr-note bmr-warn' }, '비망록이 꺼져 있습니다. 설정 탭에서 켜면 기록과 주입이 시작됩니다.'));
@@ -114,10 +114,12 @@ export class DiaryWindow {
             e.stale ? h('span', { class: 'bmr-badge' }, icon('alert', 14), '원문이 바뀜') : null,
             e.edited ? h('span', { class: 'bmr-badge soft' }, '직접 고침') : null));
         if (this.editing === e.id) {
-            const ta = h('textarea', { class: 'bmr-input bmr-edit', rows: '8' }); ta.value = e.summary;
+            // 기록 중 창이 다시 그려져도 고치던 글이 사라지지 않게 draft에 붙잡아 둡니다.
+            const ta = h('textarea', { class: 'bmr-input bmr-edit', rows: '8', oninput: ev => { this.draft = ev.target.value; } });
+            ta.value = this.draft ?? e.summary;
             card.append(ta, h('div', { class: 'bmr-actions' },
-                btn('저장', () => { this.app.editEntry(e.id, ta.value); this.editing = null; this.render(); }, { ic: 'check', cls: 'primary' }),
-                btn('취소', () => { this.editing = null; this.render(); })));
+                btn('저장', () => { this.app.editEntry(e.id, ta.value); this.editing = null; this.draft = null; this.render(); }, { ic: 'check', cls: 'primary' }),
+                btn('취소', () => { this.editing = null; this.draft = null; this.render(); })));
         } else if (!e.empty) {
             card.append(h('p', { class: 'bmr-summary' }, e.summary));
             if (e.quotes?.length) card.append(h('ul', { class: 'bmr-quotes' }, ...e.quotes.map(q => h('li', {}, q))));
@@ -128,7 +130,7 @@ export class DiaryWindow {
         card.append(h('div', { class: 'bmr-meta' }, `${fmt(e.tokens)}토큰 · ${e.empty ? '내용 없음' : profileName(this.app.ctx(), e.profile)} · ${when(e.at)}`));
         if (this.editing !== e.id) {
             card.append(h('div', { class: 'bmr-actions small' },
-                e.empty ? null : btn('편집', () => { this.editing = e.id; this.render(); }, { ic: 'pen' }),
+                e.empty ? null : btn('편집', () => { this.editing = e.id; this.draft = null; this.render(); }, { ic: 'pen' }),
                 btn('다시 기록', () => this.app.rerecord(e.id), { ic: 'refresh', disabled: this.app.status().running }),
                 btn('삭제', () => this.app.deleteEntry(e.id), { ic: 'trash', cls: 'danger' })));
         }
