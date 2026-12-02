@@ -84,9 +84,10 @@ export class DiaryWindow {
         const card = h('section', { class: 'bmr-card bmr-status' },
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '기록'), h('span', {}, `${st.entries}개${st.stale ? ` · 원문이 바뀐 기록 ${st.stale}개` : ''}`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '아직 기록 안 됨'), h('span', {}, st.pending ? `메시지 ${fmt(st.pending.count)}개 · 약 ${fmt(st.pending.tokens)}토큰(어림)` : '계산 중')),
-            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰 · 숨긴 원문 ${fmt(st.hidden)}개` : `미설정 — 숨기지 않습니다${st.hidden ? ` (남은 숨김 ${fmt(st.hidden)}개는 곧 풉니다)` : ''}`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰 · 숨긴 원문 ${fmt(st.hidden)}개${s.keep.paused ? ' · 숨김 멈춤' : ''}` : `미설정 — 숨기지 않습니다${st.hidden ? ` (남은 숨김 ${fmt(st.hidden)}개는 곧 풉니다)` : ''}`)),
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '사서'), h('span', {}, profileName(this.app.ctx(), s.librarian.profileId) + (s.librarian.fallbackProfileId ? ` → ${profileName(this.app.ctx(), s.librarian.fallbackProfileId)}` : ''))));
         if (!s.enabled) card.append(h('p', { class: 'bmr-note bmr-warn' }, '비망록이 꺼져 있습니다. 설정 탭에서 켜면 기록과 주입이 시작됩니다.'));
+        if (s.keep.paused) card.append(h('p', { class: 'bmr-note bmr-warn' }, '숨김을 멈춘 상태입니다. 기록은 계속 쌓이지만 원문을 숨기지 않습니다.'));
         if (!s.keep.tokens) card.append(h('p', { class: 'bmr-note' }, '원문 유지 범위를 설정 탭에 토큰 수로 넣으면, 그보다 오래되고 기록된 원문을 채팅에서 숨기고 기록이 대신 들어갑니다. 비워 두면 기록만 쌓입니다.'));
         if (st.backlog) card.append(h('p', { class: 'bmr-note bmr-warn' }, `밀린 기록이 많아 자동 기록을 멈췄습니다. 아래 [밀린 기록 모두]로 시작하세요. 사서 호출은 약 ${fmt(st.backlogCalls)}회입니다.`));
         const actions = h('div', { class: 'bmr-actions' });
@@ -97,6 +98,8 @@ export class DiaryWindow {
                 btn('지금 기록', () => this.app.runNow({ force: true }), { ic: 'play', disabled: !s.enabled }),
                 btn('밀린 기록 모두', () => this.app.runNow({ force: false, all: true }), { ic: 'refresh', disabled: !s.enabled }));
         }
+        if (s.keep.paused) actions.append(btn('숨김 다시 켜기', () => this.app.resumeHiding(), { ic: 'eye' }));
+        else if (st.hidden) actions.append(btn('숨김 모두 풀기', () => this.app.pauseHiding(), { ic: 'eye', cls: 'danger' }));
         card.append(actions, h('p', { class: 'bmr-note' }, '[지금 기록]은 덜 찬 묶음까지 마지막 유저 메시지 앞까지 기록합니다. [밀린 기록 모두]는 꽉 찬 묶음만 차례로 기록합니다.'));
         wrap.append(card);
 
@@ -171,6 +174,30 @@ export class DiaryWindow {
             text ? h('pre', { class: 'bmr-pre' }, `${header}\n${text}`) : null);
     }
 
+    // ---------- 사서 연결 시험 ----------
+    testBlock() {
+        const t = this.testState;
+        const box = h('div', { class: 'bmr-field' },
+            h('div', { class: 'bmr-actions' }, btn(t?.running ? '시험 중…' : '연결 시험', () => this.runTest(), { ic: 'play', disabled: !!t?.running })),
+            h('p', { class: 'bmr-note' }, '짧은 예문 하나로 사서와 대체 프로필을 각각 따로 불러, 기록 형식(JSON)이 나오는지·거절하는지·이름을 원문 그대로 두는지 봅니다. 기억에는 저장하지 않습니다.'));
+        for (const r of t?.results || []) {
+            box.append(h('div', { class: `bmr-test ${r.ok ? 'ok' : 'bad'}` },
+                h('div', { class: 'bmr-entry-head' }, icon(r.ok ? 'check' : 'alert', 14), h('strong', {}, `${r.role} · ${r.name}`), h('span', { class: 'bmr-meta' }, `${(r.ms / 1000).toFixed(1)}초`)),
+                r.ok
+                    ? [h('p', { class: 'bmr-note' }, `형식 정상${r.keepsNames ? ' · 이름 원문 유지' : ' · 이름이 원문(한글)으로 남지 않음 — 확인 필요'}`), h('p', { class: 'bmr-summary' }, `${r.title}\n${r.summary}`)]
+                    : [h('p', { class: 'bmr-note bmr-warn' }, r.message), r.detail ? h('pre', { class: 'bmr-pre' }, r.detail) : null]));
+        }
+        if (t?.error) box.append(h('p', { class: 'bmr-note bmr-warn' }, t.error));
+        return box;
+    }
+
+    async runTest() {
+        this.testState = { running: true, results: this.testState?.results || [] };
+        this.render();
+        try { this.testState = { results: await this.app.testLibrarian() }; } catch (e) { this.testState = { error: String(e?.message || e) }; }
+        if (this.root && this.tab === 'settings') this.render();
+    }
+
     // ---------- 설정 ----------
     settingsTab() {
         const s = this.app.settings(), ctx = this.app.ctx();
@@ -209,6 +236,7 @@ export class DiaryWindow {
                     '기록을 쓰는 모델입니다. 연결 프로필(Connection Manager)에 만들어 둔 것을 고르면 프리셋 프롬프트 없이 그 프로필만 따로 부릅니다.'),
                 field('대체 프로필', profileSelect(s.librarian.fallbackProfileId, v => { s.librarian.fallbackProfileId = v; save(); }, '없음'),
                     '사서가 거절하거나 형식이 깨졌을 때 한 번 더 부를 프로필입니다. 거절문은 저장하지 않습니다.'),
+                this.testBlock(),
                 field('최대 응답 토큰', numInput(s.librarian.maxTokens, v => { s.librarian.maxTokens = Number(v) || 1500; }, { min: 300, max: 8000 })),
                 field('온도', numInput(s.librarian.temperature, v => { s.librarian.temperature = Number(v); }, { min: 0, max: 2, step: 0.05 })),
                 check(s.librarian.reasoningOff, '추론 끄기 (프로필 호출 때 추론 내용을 요청하지 않음)', v => { s.librarian.reasoningOff = v; })),

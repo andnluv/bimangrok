@@ -186,6 +186,30 @@ console.log('[S1 기본 흐름]');
     ok(env.hidden().length > 0, '꺼진 상태 생성 시작은 무시(끌 때 onToggle로 풂)');
 }
 
+console.log('[S5b 숨김 멈춤]');
+{
+    const env = makeEnv(); const S = await boot(env, { record: { autoLimitBatches: 50 }, keep: { tokens: 3000 } });
+    await env.emit('ms'); await waitIdle(); await env.gen();
+    ok(env.hidden().length > 0, '숨김 상태에서 시작');
+    S.keep.paused = true; const core = await env.gen();
+    ok(env.hidden().length === 0, '멈추면 전부 풂');
+    ok(!env.prompts.bimangrok_story?.v, '멈춘 동안은 요약 주입 없음(원문이 다 들어감)');
+    S.keep.paused = false; await env.gen();
+    ok(env.hidden().length > 0, '다시 켜면 숨김');
+}
+
+console.log('[S6b 연결 시험]');
+{
+    const { testProfile } = await import(R + '/src/librarian.js');
+    const env = makeEnv({ n: 4 }); const S = await boot(env, {});
+    env.librarian = pid => pid === 'p1' ? { content: JSON.stringify({ title: 'Rain', summary: '서윤 met 하진; he promised to pick her up.', state: {} }) } : { content: 'I cannot help with that.' };
+    const a = await testProfile(env.ctx, S, 'p1'), b = await testProfile(env.ctx, S, 'p2');
+    ok(a.ok && a.keepsNames, '정상 프로필: 형식·이름 유지');
+    ok(!b.ok && b.kind === 'refused', '거절 프로필 감지', JSON.stringify(b));
+    ok(!env.diary(), '시험은 기억에 저장 안 함');
+    ok(env.calls.every(c => c.user.includes('#1 서윤')), '예문 전달');
+}
+
 console.log('[S6 사서 거절·형식 오류]');
 {
     const env = makeEnv({ n: 20 }); const S = await boot(env, { record: { autoLimitBatches: 50 } });

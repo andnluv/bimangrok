@@ -5,6 +5,7 @@ import { Recorder, isStory, HIDE_FLAG } from './src/recorder.js';
 import { hidePlan, storyPlan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
+import { profileName, testProfile } from './src/librarian.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -213,13 +214,24 @@ const app = {
         return {
             chatId: state.chatId, ready: !!d, message: state.message,
             entries: d?.entries.filter(e => !e.empty).length || 0, stale: d?.entries.filter(e => e.stale).length || 0,
-            pending: p, backlog, backlogCalls: p ? Math.ceil(p.tokens / size) : 0,
+            pending: p, backlog, backlogCalls: p ? Math.floor(p.tokens / size) : 0,
             running: recorder.running, progress: recorder.progress,
             hidden: (ctx().chat || []).filter(m => m?.is_system && m.extra?.[HIDE_FLAG] === true).length,
         };
     },
     runNow: async ({ force, all }) => {
         if (!state.diary || recorder.running) return;
+        if (all) {
+            const c = ctx(), p = await recorder.pending(state.diary), size = state.settings.record.batchTokens;
+            if (p.tokens < size) { notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.'); return; }
+            const calls = Math.floor(p.tokens / size);
+            const html = `<h3>밀린 기록 시작</h3>
+<p>아직 기록 안 된 메시지 <b>${p.count.toLocaleString()}개</b>, 약 <b>${p.tokens.toLocaleString()}토큰</b>(어림)입니다.</p>
+<p>묶음 ${size.toLocaleString()}토큰 기준으로 사서를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 사서: ${escapeHtml(profileName(c, state.settings.librarian.profileId))}</p>
+<p>도중에 [중지]로 멈출 수 있고, 멈춘 곳부터 다시 이어 씁니다.</p>`;
+            const r = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: '시작', cancelButton: '취소' });
+            if (r !== 1) return;
+        }
         const n = await recorder.run(state.diary, { force: !!force, max: all || force ? Infinity : 1 });
         if (n) notify('success', `기록 ${n}개를 썼습니다.`);
         else if (!recorder.running && !recorder.lastError) {
@@ -230,6 +242,28 @@ const app = {
         refreshPending();
     },
     stop: () => recorder.stop(),
+    testLibrarian: async () => {
+        const s = state.settings, c = ctx();
+        const ids = [s.librarian.profileId];
+        if (s.librarian.fallbackProfileId && s.librarian.fallbackProfileId !== s.librarian.profileId) ids.push(s.librarian.fallbackProfileId);
+        const out = [];
+        for (const id of ids) out.push({ id, name: profileName(c, id), role: out.length ? '대체' : '사서', ...(await testProfile(c, s, id)) });
+        return out;
+    },
+    pauseHiding: async () => {
+        const c = ctx();
+        const r = await c.callGenericPopup('<p>비망록이 숨긴 메시지를 모두 풀고, [숨김 다시 켜기]를 누를 때까지 숨기지 않습니다. 기록과 원문 유지 범위 설정은 그대로입니다.</p><p>숨김을 풀면 다음 생성부터 원문이 전부 다시 들어가 토큰이 늘어납니다.</p>', c.POPUP_TYPE.CONFIRM, '', { okButton: '모두 풀기', cancelButton: '취소' });
+        if (r !== 1) return;
+        state.settings.keep.paused = true; c.saveSettingsDebounced();
+        await reconcileHidden();
+        notify('success', '비망록이 숨긴 메시지를 모두 풀었습니다.');
+        ui.render();
+    },
+    resumeHiding: async () => {
+        state.settings.keep.paused = false; ctx().saveSettingsDebounced();
+        notify('info', '숨김을 다시 켰습니다. 다음 생성 때부터 숨깁니다.');
+        ui.render();
+    },
     editEntry: async (id, summary) => {
         const e = state.diary?.entries.find(x => x.id === id);
         if (!e || !summary.trim()) return;

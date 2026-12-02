@@ -73,6 +73,10 @@
 .bmr-entry.empty { opacity: .7; }
 
 .bmr-field { margin-top: 10px; }
+.bmr-test { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.bmr-test.ok .bmr-icon { color: var(--accent); }
+.bmr-test.bad { border-color: var(--warn); }
+.bmr-test.bad .bmr-icon { color: var(--warn); }
 .bmr-label { font-weight: 600; margin-bottom: 4px; }
 .bmr-input {
     width: 100%; box-sizing: border-box; padding: 7px 9px;

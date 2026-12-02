@@ -19,6 +19,7 @@ export const DEFAULTS = Object.freeze({
     },
     keep: {
         tokens: null,           // 원문 유지 범위(토큰). 비어 있으면 원문을 빼지 않음
+        paused: false,          // 숨김 멈춤(숨김 모두 풀기). 다시 켜기 전까지 숨기지 않음
     },
     inject: {
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
@@ -49,7 +50,7 @@ export function normalize(raw) {
             batchTokens: num(R.batchTokens, 1000, 40000, 6000), autoLimitBatches: num(R.autoLimitBatches, 1, 50, 3),
             stripCodeBlocks: R.stripCodeBlocks !== false, extraRegex: String(R.extraRegex || ''),
         },
-        keep: { tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
+        keep: { paused: r.keep?.paused === true, tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {
             story: I.story !== false, storyBudget: num(I.storyBudget, 500, 100000, 6000),
             scene: false, sceneDepth: num(I.sceneDepth, 0, 50, 2),

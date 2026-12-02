@@ -56,7 +56,7 @@ export async function hidePlan({ chat, isStory, covered, settings, count }) {
     const story = [];
     chat.forEach((m, i) => { if (isStory(m)) story.push(i); });
     const out = { desired: new Set(), keep, keptTokens: 0, blockedBy: null, from: null, to: null };
-    if (!settings.enabled || !keep) return out;
+    if (!settings.enabled || !keep || settings.keep.paused) return out;
     let sum = 0, keepStart = story.length;
     for (let k = story.length - 1; k >= 0; k--) {
         const t = await count(String(chat[story[k]].mes ?? ''));

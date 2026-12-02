@@ -114,3 +114,27 @@ export async function writeRecord(ctx, settings, payload, signal) {
     }
     throw last || new LibrarianError('사서 호출 실패', 'call');
 }
+
+// ---------- 연결 시험 ----------
+export const TEST_EXCERPT = [
+    '#1 서윤: 「선배, 아직 안 갔어요?」 나는 우산을 접으며 연구실 문을 열었다.',
+    '#2 하진: 하진은 모니터에서 눈을 떼지 않은 채 대답했다. 「너 기다렸지. 비 오잖아.」 그는 의자에서 일어나 내 젖은 머리카락을 손끝으로 털어 주었다. 「다음부턴 전화해. 데리러 갈게.」',
+    '#3 서윤: 「…약속이에요?」',
+    '#4 하진: 「약속.」 그는 처음으로 내 이름을 부르며 웃었다. 「서윤아.」',
+];
+
+/**
+ * 프로필 하나만 따로 불러 기록 형식이 나오는지 봅니다. 대체 프로필로 넘기지 않습니다.
+ * @returns {Promise<{ok:boolean, ms:number, title?:string, summary?:string, keepsNames?:boolean, kind?:string, message?:string, detail?:string}>}
+ */
+export async function testProfile(ctx, settings, profileId) {
+    const one = { ...settings, librarian: { ...settings.librarian, profileId, fallbackProfileId: '' } };
+    const t0 = Date.now();
+    try {
+        const { record } = await writeRecord(ctx, one, { previous: null, lines: TEST_EXCERPT, from: 1, to: 4 });
+        const text = `${record.summary} ${record.quotes.join(' ')}`;
+        return { ok: true, ms: Date.now() - t0, title: record.title, summary: record.summary, keepsNames: /서윤|하진/.test(text) };
+    } catch (e) {
+        return { ok: false, ms: Date.now() - t0, kind: e?.kind || 'call', message: e?.message || String(e), detail: e?.detail || '' };
+    }
+}
