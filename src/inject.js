@@ -4,7 +4,7 @@
 // 오래된 원문은 생성 시작 때 채팅에서 실제로 숨기고(is_system, 숨김 표시), 비망록이 숨긴 것만 비망록이 다시 풉니다.
 import { readYeokrin, detectLang } from './preset.js';
 
-export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene' };
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status' };
 const IN_CHAT = 1, SYSTEM = 0;
 
 export const HEADER = {
@@ -53,7 +53,7 @@ export function sceneBlock(e) {
  */
 /**
  * 숨김 하한 — 상한(원문 유지 범위)을 넘을 때 이 값까지 한 번에 숨깁니다.
- * 비워 두면 상한 − 묶음 크기 2개(최소 상한의 절반).
+ * 비워 두면 상한 − 두 장 분량(최소 상한의 절반).
  */
 export function keepLow(settings) {
     const keep = settings.keep.tokens;

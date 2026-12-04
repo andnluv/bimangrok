@@ -1,8 +1,8 @@
-// 사서 — 장면 기록을 쓰는 모델 호출.
+// 서기 — 장면 기록을 쓰는 모델 호출.
 // 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
 // 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
 
-export const SYSTEM_PROMPT = `You are the archivist for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
+export const SYSTEM_PROMPT = `You are the scribe for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
 
 Rules:
 - Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms, and short quoted lines exactly as written in the original script (Korean, Chinese, Japanese, etc.). Do not romanize or translate them.
@@ -11,6 +11,7 @@ Rules:
 - Be concrete: who did what to whom, decisions, promises and conditions, firsts, changes in how characters address each other, secrets revealed (and who learned them), relationship shifts, injuries and physical states, important objects, dates and in-story time.
 - When knowledge is limited, say who knows (e.g. "told only Y", "X overheard").
 - The "Previous record" is context only. Do not repeat it.
+- If a Name roster is given, write each listed name in its roster form, even when the excerpt spells it differently.
 
 Return only one JSON object, no code fence, with this shape:
 {
@@ -23,13 +24,15 @@ Return only one JSON object, no code fence, with this shape:
     "present": ["characters present at the end"],
     "ongoing": "what is in progress at the end, one sentence",
     "continues": true
-  }
+  },
+  "names": []
 }
+"names" (only when asked for in the task): people, places, groups and invented terms that appear in the excerpt and are NOT already in the Name roster exactly as written. Shape: [{"name": "form as written", "lang": "ko|zh|ja|en", "kind": "person|place|group|term", "same_as": "roster name if this is another spelling of it, else empty"}]. Max 12. Omit names that are already in the roster.
 "continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
 
 const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
 
-export class LibrarianError extends Error {
+export class ScribeError extends Error {
     constructor(message, kind, detail = '') { super(message); this.kind = kind; this.detail = detail; }
 }
 
@@ -53,19 +56,24 @@ export function parseRecord(text) {
             present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
             ongoing: str(st.ongoing), continues: st.continues !== false,
         },
+        names: Array.isArray(obj.names) ? obj.names.filter(n => n && typeof n.name === 'string' && n.name.trim()).slice(0, 12).map(n => ({
+            name: n.name.trim().slice(0, 60), lang: ['ko', 'zh', 'ja', 'en'].includes(n.lang) ? n.lang : '',
+            kind: ['person', 'place', 'group', 'term'].includes(n.kind) ? n.kind : 'person', same_as: str(n.same_as).slice(0, 60),
+        })) : [],
     };
 }
 
-export function buildUserPrompt({ previous, lines, from, to }) {
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false }) {
     const prev = previous
         ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
         : '';
-    return `${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.`;
+    const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
+    return `${rs}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {
     const svc = ctx.ConnectionManagerRequestService;
-    if (!svc) throw new LibrarianError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
+    if (!svc) throw new ScribeError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
     const override = { temperature: L.temperature };
     if (L.reasoningOff) override.include_reasoning = false;
     const res = await svc.sendRequest(profileId, [{ role: 'system', content: system }, { role: 'user', content: user }], L.maxTokens,
@@ -92,7 +100,7 @@ export function listProfiles(ctx) {
  * @returns {Promise<{record:object, profileId:string}>}
  */
 export async function writeRecord(ctx, settings, payload, signal) {
-    const L = settings.librarian;
+    const L = settings.scribe;
     const user = buildUserPrompt(payload);
     const tries = [L.profileId];
     if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
@@ -102,17 +110,17 @@ export async function writeRecord(ctx, settings, payload, signal) {
         try {
             text = pid ? await callProfile(ctx, pid, SYSTEM_PROMPT, user, L, signal) : await callCurrent(ctx, SYSTEM_PROMPT, user, L);
         } catch (e) {
-            if (signal?.aborted) throw new LibrarianError('중지했습니다', 'aborted');
-            last = new LibrarianError(`사서 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
+            if (signal?.aborted) throw new ScribeError('중지했습니다', 'aborted');
+            last = new ScribeError(`서기 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
             continue;
         }
         const record = parseRecord(text);
         if (record) return { record, profileId: pid };
         const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
-        last = new LibrarianError(refused ? `사서가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `사서 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+        last = new ScribeError(refused ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `서기 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
             refused ? 'refused' : 'format', text.slice(0, 300));
     }
-    throw last || new LibrarianError('사서 호출 실패', 'call');
+    throw last || new ScribeError('서기 호출 실패', 'call');
 }
 
 // ---------- 연결 시험 ----------
@@ -128,7 +136,7 @@ export const TEST_EXCERPT = [
  * @returns {Promise<{ok:boolean, ms:number, title?:string, summary?:string, keepsNames?:boolean, kind?:string, message?:string, detail?:string}>}
  */
 export async function testProfile(ctx, settings, profileId) {
-    const one = { ...settings, librarian: { ...settings.librarian, profileId, fallbackProfileId: '' } };
+    const one = { ...settings, scribe: { ...settings.scribe, profileId, fallbackProfileId: '' } };
     const t0 = Date.now();
     try {
         const { record } = await writeRecord(ctx, one, { previous: null, lines: TEST_EXCERPT, from: 1, to: 4 });

@@ -6,7 +6,7 @@ let passed = 0, failed = 0; const fails = [];
 function ok(cond, name, extra = '') { if (cond) passed++; else { failed++; fails.push(`${name} ${extra}`); console.log('  ✗', name, extra); } }
 
 const { cleanText, parseRules, hash } = await import(R + '/src/clean.js');
-const { parseRecord } = await import(R + '/src/librarian.js');
+const { parseRecord } = await import(R + '/src/scribe.js');
 const { normalize } = await import(R + '/src/settings.js');
 const { readYeokrin, detectLang } = await import(R + '/src/preset.js');
 const { estimateTokens } = await import(R + '/src/recorder.js');
@@ -62,7 +62,7 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
         name: i % 2 ? 'Kai' : '수현', is_user: i % 2 === 0, is_system: false, send_date: 'd' + i,
         mes: i % 2 ? `<details>선택지</details>Kai smiled "레리야" #${i} ${'word '.repeat(words)}` : `나는 고개를 끄덕였다 #${i} ${'말 '.repeat(100)}`,
     });
-    const env = { files, prompts, handlers, toasts, chat, calls: [], saves: 0, popup: 1, librarian: null };
+    const env = { files, prompts, handlers, toasts, chat, calls: [], saves: 0, popup: 1, scribe: null };
     const ctx = {
         chat, chatMetadata: prefill?.meta || {}, extensionSettings: { connectionManager: { profiles: [{ id: 'p1', name: 'Flash' }, { id: 'p2', name: 'Backup' }] } },
         mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order: [{ identifier: 'yr-output-lang_ko', enabled: true }] }], prompts: [] },
@@ -72,12 +72,13 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
         getTokenCountAsync: async t => Math.ceil(t.length / 4),
         setExtensionPrompt: (k, v, p, d) => { prompts[k] = { v, p, d }; },
         eventSource: { on: (t, f) => { (handlers[t] ||= []).push(f); } },
-        eventTypes: { CHAT_CHANGED: 'cc', MESSAGE_SENT: 'ms', MESSAGE_EDITED: 'me', MESSAGE_SWIPED: 'sw', MESSAGE_DELETED: 'md', MESSAGE_SWIPE_DELETED: 'sd', GENERATION_STARTED: 'gs' },
+        eventTypes: { CHAT_CHANGED: 'cc', MESSAGE_SENT: 'ms', MESSAGE_EDITED: 'me', MESSAGE_SWIPED: 'sw', MESSAGE_DELETED: 'md', MESSAGE_SWIPE_DELETED: 'sd', GENERATION_STARTED: 'gs', MESSAGE_RECEIVED: 'mr' },
+        characters: [{ name: 'Kai', avatar: 'kai.png' }], characterId: 0,
         ConnectionManagerRequestService: {
             sendRequest: async (pid, msgs) => {
                 const m = msgs[1].content.match(/messages #(\d+) to #(\d+)/);
                 env.calls.push({ pid, from: +m[1], to: +m[2], user: msgs[1].content });
-                if (env.librarian) return env.librarian(pid, m);
+                if (env.scribe) return env.scribe(pid, m);
                 return { content: JSON.stringify({ title: `Part ${m[1]}-${m[2]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: { location: 'roof' } }) };
             },
             getSupportedProfiles: () => ctx.extensionSettings.connectionManager.profiles,
@@ -112,7 +113,7 @@ async function boot(env, settings = {}) {
     await import(R + '/index.js?n=' + (++modN));
     await sleep(30);
     const S = env.ctx.extensionSettings.bimangrok;
-    S.librarian.profileId = 'p1'; S.record.batchTokens = 1500;
+    S.scribe.profileId = 'p1'; S.record.batchTokens = 1500;
     return S;
 }
 const waitIdle = async () => { await sleep(1200); };
@@ -125,7 +126,7 @@ console.log('[S1 기본 흐름]');
     ok(d && d.entries.length >= 5, '자동 기록', `${d?.entries.length}`);
     ok(d.entries.every((e, k) => k === 0 || e.from.i === d.entries[k - 1].to.i + 1), '기록 범위가 이어짐');
     ok(d.entries.at(-1).to.i < 59, '마지막 유저 메시지 앞까지만', `${d.entries.at(-1).to.i}`);
-    ok(!env.calls[0].user.includes('선택지'), '선택지 빼고 사서에게 보냄');
+    ok(!env.calls[0].user.includes('선택지'), '선택지 빼고 서기에게 보냄');
     ok(env.calls[1].user.includes('[Previous record'), '이전 기록 전달');
     let core = await env.gen();
     ok(env.hidden().length === 0 && !env.prompts.bimangrok_story?.v, '원문 유지 미설정이면 숨김·주입 없음');
@@ -200,9 +201,9 @@ console.log('[S5b 숨김 멈춤]');
 
 console.log('[S6b 연결 시험]');
 {
-    const { testProfile } = await import(R + '/src/librarian.js');
+    const { testProfile } = await import(R + '/src/scribe.js');
     const env = makeEnv({ n: 4 }); const S = await boot(env, {});
-    env.librarian = pid => pid === 'p1' ? { content: JSON.stringify({ title: 'Rain', summary: '서윤 met 하진; he promised to pick her up.', state: {} }) } : { content: 'I cannot help with that.' };
+    env.scribe = pid => pid === 'p1' ? { content: JSON.stringify({ title: 'Rain', summary: '서윤 met 하진; he promised to pick her up.', state: {} }) } : { content: 'I cannot help with that.' };
     const a = await testProfile(env.ctx, S, 'p1'), b = await testProfile(env.ctx, S, 'p2');
     ok(a.ok && a.keepsNames, '정상 프로필: 형식·이름 유지');
     ok(!b.ok && b.kind === 'refused', '거절 프로필 감지', JSON.stringify(b));
@@ -210,20 +211,20 @@ console.log('[S6b 연결 시험]');
     ok(env.calls.every(c => c.user.includes('#1 서윤')), '예문 전달');
 }
 
-console.log('[S6 사서 거절·형식 오류]');
+console.log('[S6 서기 거절·형식 오류]');
 {
     const env = makeEnv({ n: 20 }); const S = await boot(env, { record: { autoLimitBatches: 50 } });
-    S.librarian.fallbackProfileId = 'p2';
-    env.librarian = (pid, m) => pid === 'p1' ? { content: "I'm sorry, but I can't help with that." } : { content: JSON.stringify({ title: 'B', summary: 'ok', state: {} }) };
+    S.scribe.fallbackProfileId = 'p2';
+    env.scribe = (pid, m) => pid === 'p1' ? { content: "I'm sorry, but I can't help with that." } : { content: JSON.stringify({ title: 'B', summary: 'ok', state: {} }) };
     await env.emit('ms'); await waitIdle();
     ok(env.diary()?.entries.length >= 1 && env.diary().entries[0].profile === 'p2', '거절 → 대체 프로필');
     const env2 = makeEnv({ n: 20 }); const S2 = await boot(env2, { record: { autoLimitBatches: 50 } });
-    env2.librarian = () => ({ content: '{"title":"T","summary":"trunc' });
+    env2.scribe = () => ({ content: '{"title":"T","summary":"trunc' });
     await env2.emit('ms'); await waitIdle();
     ok(!env2.diary() || env2.diary().entries.length === 0, '형식 오류면 저장 안 함');
     ok(env2.toasts.some(([t, m]) => t === 'error' && m.includes('형식')), '형식 오류 알림');
     const env3 = makeEnv({ n: 20 }); await boot(env3, { record: { autoLimitBatches: 50 } });
-    env3.librarian = () => { throw new Error('429 rate limit'); };
+    env3.scribe = () => { throw new Error('429 rate limit'); };
     await env3.emit('ms'); await waitIdle();
     ok(env3.toasts.some(([t, m]) => t === 'error' && m.includes('호출 실패')), '호출 실패 알림');
 }
@@ -231,7 +232,7 @@ console.log('[S6 사서 거절·형식 오류]');
 console.log('[S7 기록 중 채팅 바뀜]');
 {
     const env = makeEnv({ n: 30 }); await boot(env, { record: { autoLimitBatches: 50 } });
-    env.librarian = async (pid, m) => { await sleep(300); return { content: JSON.stringify({ title: 'x', summary: 'y', state: {} }) }; };
+    env.scribe = async (pid, m) => { await sleep(300); return { content: JSON.stringify({ title: 'x', summary: 'y', state: {} }) }; };
     await env.emit('ms'); await sleep(900);
     env.chatId = 'chat-Z'; // 다른 채팅
     await sleep(600);
@@ -271,7 +272,7 @@ console.log('[S10 빈 메시지·예산]');
     const env = makeEnv({ n: 40 });
     for (let i = 1; i < 8; i += 2) env.chat[i].mes = '![](a.png)';
     const S = await boot(env, { record: { autoLimitBatches: 50 }, inject: { storyBudget: 500 } });
-    env.librarian = (pid, m) => ({ content: JSON.stringify({ title: 'P', summary: 'x '.repeat(600), state: {} }) });
+    env.scribe = (pid, m) => ({ content: JSON.stringify({ title: 'P', summary: 'x '.repeat(600), state: {} }) });
     await env.emit('ms'); await waitIdle();
     S.keep.tokens = 1500; await env.gen();
     const v = env.prompts.bimangrok_story?.v || '';
@@ -302,7 +303,7 @@ console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
     await env.emit('ms'); await waitIdle();
     S.keep.tokens = 3000; await env.gen();
     const { keepLow } = await import(R + '/src/inject.js');
-    ok(keepLow(S) === 1500, '하한 = max(상한/2, 상한 − 묶음 2개)', `${keepLow(S)}`);
+    ok(keepLow(S) === 1500, '하한 = max(상한/2, 상한 − 두 장 분량)', `${keepLow(S)}`);
     let prevHidden = env.hidden().join(','), prevStory = env.prompts.bimangrok_story?.v, prevEntries = env.diary().entries.length;
     let turns = 0, hideMoves = 0, storyChanges = 0, mismatch = 0, recordTurnsWithoutMove = 0, maxVisible = 0;
     for (let k = 0; k < 16; k++) {
@@ -325,7 +326,7 @@ console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
     ok(mismatch === 0, '숨김과 블록 변경이 같은 생성(기록 확정만으로는 프롬프트 불변)', `${mismatch}`);
     ok(recordTurnsWithoutMove > 0, '기록이 확정돼도 경계가 그대로면 블록 그대로', `${recordTurnsWithoutMove}`);
     ok(storyChanges === hideMoves, '블록은 경계가 움직일 때만 바뀜(바이트 동일)', `${storyChanges}/${hideMoves}`);
-    ok(maxVisible < 3000 + 1500 * 2, '보이는 원문이 상한 + 묶음 2개를 넘지 않음', `${maxVisible}`);
+    ok(maxVisible < 3000 + 1500 * 2, '보이는 원문이 상한 + 두 장 분량을 넘지 않음', `${maxVisible}`);
     // 머리말 언어가 매 턴 바뀌지 않음: 유저가 영어로 써도 같은 판에서는 그대로
     S.inject.headerLang = 'auto'; env.ctx.chatCompletionSettings.prompt_order[0].order = [];
     const before = env.prompts.bimangrok_story?.v;
@@ -335,6 +336,127 @@ console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
     // 범위를 크게 키우면 다시 계산(풂)
     const h0 = env.hidden().length; S.keep.tokens = 9000; await env.gen();
     ok(env.hidden().length < h0, '범위를 키우면 그만큼 풂', `${h0}->${env.hidden().length}`);
+}
+
+// ---------- v0.2 ----------
+console.log('[v0.2 상태창 — 순수 함수]');
+{
+    const St = await import(R + '/src/status.js');
+    const gp = St.genericPairs('<status>HP: 80/100 | 장소: 객잔\n[시간] 3일차 밤\n- **Gold**：120</status>');
+    ok(gp.get('HP') === '80/100' && gp.get('장소') === '객잔' && gp.get('시간') === '3일차 밤' && gp.get('Gold') === '120', '칸 읽기', JSON.stringify([...gp]));
+    ok(St.timeBackwards('3일차 밤', '2일차 아침') && !St.timeBackwards('3일차 밤', '4일차 새벽') && !St.timeBackwards('3일차 밤', '3일차 새벽'), '시간 역행(날짜)');
+    ok(St.timeBackwards('Day 2 18:30', 'Day 2 09:00') && !St.timeBackwards('Day 2 18:30', 'Day 2 18:00'), '시간 역행(시각, 1시간 여유)');
+    ok(St.timeBackwards('建安五年 第3天 夜', '第2天 早上') && !St.timeBackwards('밤', '아침'), '중국어 날짜·날짜 모르면 판단 안 함');
+    ok(St.numberJump('80/100', '20/100', 0.5) && !St.numberJump('80/100', '60/100', 0.5), '수치 급변');
+    const rule = { blocks: [{ name: 't', find: '/<status>[\\s\\S]*?<\\/status>/i', fields: [{ key: 'HP', type: 'number', required: true }, { key: '시간', type: 'time', required: true, aliases: ['time'] }, { key: '장소', type: 'text' }] }] };
+    ok(JSON.stringify(St.parseCorrections('<OOC: HP=80, Time: 3일차 밤, 없는칸=1> 본문', rule)) === JSON.stringify({ HP: '80', '시간': '3일차 밤' }), 'OOC 정정 읽기(별칭)');
+    const msg = (u, mes, d) => ({ is_user: u, is_system: false, mes, send_date: d });
+    const chat = [
+        msg(false, '본문<status>HP: 80/100\n시간: 3일차 밤\n장소: 객잔</status>', 'a'),
+        msg(true, '간다', 'b'),
+        msg(false, '본문<status>HP: 20/100\n시간: 2일차 아침\n장소: 객잔</status>', 'c'),
+    ];
+    const set = { policy: { time: 'correct', missing: 'correct', jump: 'note' }, jumpRatio: 0.5, inject: 'anomaly' };
+    const isStory = m => !m.is_system;
+    let tr = St.track({ chat, isStory, rule, settings: set });
+    ok(tr.anomalies.HP?.kind === 'jump' && tr.anomalies['시간']?.kind === 'time' && tr.confirmed.HP.v === '80/100', '이상 값 감지·확정값 유지', JSON.stringify(tr.anomalies));
+    const blk = St.statusBlock(tr, set, rule);
+    ok(blk.includes('HP: 80/100') && blk.includes('Correction: "시간" went backwards') && blk.includes('Note: the latest status changed "HP"'), '주입: 시간=정정, 수치=참고', blk);
+    chat.push(msg(true, '<OOC: 시간=2일차 아침>', 'd'));
+    chat.push(msg(false, '본문<status>HP: 20/100\n시간: 2일차 낮\n장소: 객잔</status>', 'e'));
+    tr = St.track({ chat, isStory, rule, settings: set });
+    ok(!tr.anomalies.HP && tr.confirmed.HP.v === '20/100', '참고 종류는 같은 새 값이 다시 나오면 인정', JSON.stringify(tr.confirmed.HP));
+    ok(!tr.anomalies['시간'] && tr.confirmed['시간'].v === '2일차 낮', 'OOC 정정 뒤 이어짐');
+    ok(St.statusBlock(tr, set, rule) === '', '이상 없으면 anomaly 모드는 주입 안 함');
+    ok(St.statusBlock(tr, { ...set, inject: 'always' }, rule).includes('장소: 객잔'), 'always 모드');
+    chat.push(msg(false, '본문<status>HP: 25/100\n장소: 객잔</status>', 'f'));
+    tr = St.track({ chat, isStory, rule, settings: set });
+    ok(tr.anomalies['시간']?.kind === 'missing', '필수 칸 누락');
+    const tr2 = St.track({ chat, isStory, rule, settings: set, log: { manual: [{ key: '시간', value: '2일차 저녁', i: 5, date: 'f' }] } });
+    ok(!tr2.anomalies['시간'] && tr2.confirmed['시간'].src === 'manual', '창에서 고친 값');
+    const tr3 = St.track({ chat: chat.slice(0, 3), isStory, rule, settings: set, log: { accepts: [{ key: 'HP', value: '20/100', i: 2, date: 'c' }] } });
+    ok(!tr3.anomalies.HP && tr3.confirmed.HP.v === '20/100', '인정');
+    const tr4 = St.track({ chat: chat.slice(0, 3), isStory, rule, settings: { ...set, policy: { ...set.policy, jump: 'off' } } });
+    ok(!tr4.anomalies.HP && tr4.confirmed.HP.v === '20/100', '감시 안 함이면 그대로 받아들임');
+
+    // 자동 감지
+    const samples = [1, 2, 3, 4].map(n => `대사 "안녕" 그는 웃었다.\n<status>HP: ${90 - n * 5}/100\n시간: ${n}일차 밤\n장소: 객잔 ${n}층\n기분: 맑음</status>`);
+    const d1 = St.detectRule(samples);
+    const f1 = d1.rule?.blocks[0].fields || [];
+    ok(d1.rule && f1.find(f => f.key === 'HP')?.type === 'number' && f1.find(f => f.key === '시간')?.type === 'time' && f1.every(f => f.required), '자동 감지: 태그 블록', JSON.stringify(d1.rule));
+    ok(St.parseStatus(samples[0], d1.rule).values['장소'] === '객잔 1층', '감지한 규칙으로 읽기');
+    const br = ['본문 [HP: 30 | 장소: 숲 | 시간: Day 1]', '본문2 [HP: 25 | 장소: 숲 | 시간: Day 2]', '본문3 [HP: 20 | 장소: 강 | 시간: Day 2]'];
+    const d2 = St.detectRule(br);
+    ok(d2.rule && St.parseStatus(br[2], d2.rule).values.HP === '20', '자동 감지: [칸: 값 | …] 줄', JSON.stringify(d2.candidates.map(c => c.name)));
+    const sc = [{ re: /\[STAT\|([^|\]]+)\|([^|\]]+)\]/g, replace: '<div class="st"><b>체력:</b> $1<br><b>위치:</b> $2</div>' }];
+    const d3 = St.detectRule(['a [STAT|80|성문]', 'b [STAT|70|성문]', 'c [STAT|65|시장]'], sc);
+    const v3 = d3.rule && St.parseStatus('c [STAT|65|시장]', d3.rule).values;
+    ok(v3 && v3['체력'] === '65' && v3['위치'] === '시장' && d3.rule.blocks[0].fields[0].type === 'number', '자동 감지: 화면용 정규식 그룹·이름표', JSON.stringify(d3.rule));
+    ok(St.detectRule(['그냥 본문', '또 본문', '세 번째']).rule === null, '상태창 없으면 규칙 없음');
+    // 내보내기·붙여넣기
+    const md = St.exportForAI({ rule: d1.rule, samples, scripts: sc, cardName: 'Kai' });
+    ok(md.includes('bimangrok-status/1') && md.includes('예시 3') && md.includes('```json'), '내보내기 문서');
+    const imp = St.importRule('고쳤습니다\n```json\n' + JSON.stringify({ blocks: [{ find: '/<status>[\\s\\S]*?<\\/status>/', fields: [{ key: 'HP', type: 'number', pattern: '/HP:\\s*(\\d+)/' }] }] }) + '\n```');
+    ok(imp.rule && St.parseStatus(samples[1], imp.rule).values.HP === '80', '붙여넣기 규칙(pattern)', JSON.stringify(imp));
+    ok(St.importRule('{"blocks":[{"find":"/[bad(/"}]}').error && St.importRule('nope').error, '잘못된 규칙 거부');
+}
+
+console.log('[v0.2 이름 명부]');
+{
+    const N = await import(R + '/src/names.js');
+    const n = N.emptyNames();
+    ok(N.addProposals(n, [{ name: '徐夏在', lang: 'zh', kind: 'person' }, { name: '서하재', lang: 'ko', kind: 'person', same_as: '' }], 'e1') === 2, '제안 추가');
+    const e = N.approve(n, n.pending[0].id);
+    N.approve(n, n.pending[0].id, e.id);
+    ok(n.list.length === 1 && e.forms.ko === '서하재' && e.forms.zh === '徐夏在', '승인·합치기');
+    ok(N.addProposals(n, [{ name: '徐河在', same_as: '徐夏在' }, { name: '서하재' }]) === 1 && n.pending[0].sameAs === e.id, '이미 있는 표기 건너뜀·같은 이름 연결');
+    N.approve(n, n.pending[0].id, e.id);
+    ok(e.variants.includes('徐河在'), '다른 표기');
+    ok(N.rosterText(n) === '徐夏在 (also: 서하재, 徐河在)', '서기용 명부', N.rosterText(n));
+    ok(N.glossaryText(n) === '徐夏在 = 서하재' && N.substitutionText(n) === '徐河在 → 徐夏在', '다락방 복사 형식');
+    N.addProposals(n, [{ name: '西夏在' }]); N.ignore(n, n.pending[0].id);
+    ok(N.addProposals(n, [{ name: '西夏在' }]) === 0, '무시한 표기는 다시 제안 안 함');
+    const { parseRecord } = await import(R + '/src/scribe.js');
+    const pr = parseRecord(JSON.stringify({ title: 't', summary: 's', names: [{ name: 'Kore', lang: 'en', kind: 'person' }, { bad: 1 }] }));
+    ok(pr.names.length === 1 && pr.names[0].name === 'Kore', '서기 응답의 names 읽기');
+}
+
+console.log('[v0.2 통합 — 원문 입력·이름 제안·상태창 주입]');
+{
+    const env = makeEnv({ n: 0 });
+    const { darakHash } = await import(R + '/src/recorder.js');
+    for (let i = 0; i < 30; i++) {
+        if (i % 2 === 0) {
+            const sent = `我点了点头 #${i} ${'话 '.repeat(120)}`;
+            env.chat.push({ name: '수현', is_user: true, is_system: false, send_date: 'd' + i, mes: sent, extra: { ttk_input: { original: `나는 고개를 끄덕였다 원문 #${i}`, sent: darakHash(sent), lang: 'zh' } } });
+        } else env.chat.push({ name: 'Kai', is_user: false, is_system: false, send_date: 'd' + i, mes: `Kai smiled #${i} ${'word '.repeat(300)}\n<status>HP: ${100 - i}/100\n시간: ${Math.ceil(i / 2)}일차 밤\n장소: 객잔</status>` });
+    }
+    env.scribe = (pid, m) => ({ content: JSON.stringify({ title: 'P', summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: {}, names: [{ name: '凱', lang: 'zh', kind: 'person' }] }) });
+    const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('mr'); await sleep(50);
+    ok(S.status.rules['char:kai.png']?.blocks?.length === 1, '응답 받으면 규칙 자동 감지·저장');
+    await env.emit('ms'); await waitIdle();
+    const c0 = env.calls[0]?.user || '';
+    ok(c0.includes('원문 #0') && !c0.includes('我点了点头'), '번역 전 원문으로 유저 글 기록');
+    ok(!c0.includes('<status>') && !c0.includes('HP: 99'), '상태창 블록은 기록에서 뺌');
+    ok(c0.includes('Include "names"'), '이름 제안 요청');
+    ok(env.diary().names.pending.length === 1 && env.toasts.some(([, m]) => m.includes('이름·표기 제안')), '제안 대기열·알림');
+    ok(env.calls.length >= 2 && !env.calls[1].user.includes('[Name roster'), '승인 전에는 명부 안 보냄');
+    // 상태창 이상 → 주입
+    await env.gen();
+    ok(!env.prompts.bimangrok_status?.v, '이상 없으면 상태 블록 없음');
+    env.chat.push({ name: 'Kai', is_user: false, is_system: false, send_date: 'dz', mes: 'later\n<status>HP: 70/100\n시간: 2일차 아침\n장소: 객잔</status>' });
+    await env.emit('mr'); await sleep(30);
+    ok(env.toasts.some(([t, m]) => t === 'warning' && m.includes('시간 역행')), '이상 값 알림');
+    await env.gen();
+    const sv = env.prompts.bimangrok_status;
+    ok(sv?.v?.includes('Correction: "시간"') && sv.d === 1 && sv.v.startsWith('[참고용 기록입니다'), '정정 블록 주입(깊이 1, 머리말)', JSON.stringify(sv));
+    await env.gen('swipe');
+    ok(!env.prompts.bimangrok_status?.v, '리롤할 때는 리롤 중인 응답을 빼고 봄');
+    // 규칙이 바뀌어도 기록은 낡지 않음
+    const e0 = env.diary().entries.length;
+    S.status.rules['char:kai.png'].blocks[0].fields = []; await env.emit('me'); await sleep(800);
+    ok(!env.diary().entries.some(e => e.stale) && env.diary().entries.length === e0, '상태창 규칙 변경이 기록 지문에 영향 없음');
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);

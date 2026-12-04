@@ -1,11 +1,13 @@
 // 비망록 · DIARY — SillyTavern 장기기억·요약 확장 (v0.1 뼈대)
 import { KEY, VERSION, loadSettings } from './src/settings.js';
 import { openDiary, writeFile } from './src/store.js';
-import { Recorder, isStory, HIDE_FLAG } from './src/recorder.js';
+import { Recorder, isStory, HIDE_FLAG, darakHash } from './src/recorder.js';
 import { hidePlan, storyPlan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
-import { profileName, testProfile } from './src/librarian.js';
+import { profileName, testProfile } from './src/scribe.js';
+import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
+import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames } from './src/names.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -30,7 +32,91 @@ async function saveDiary(diary) {
 const recorder = new Recorder({
     getCtx: ctx, getSettings: () => state.settings, save: saveDiary,
     onChange: () => { if (ui.isOpen) ui.render(); }, notify,
+    getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
+    getRoster: () => ({ roster: state.diary ? rosterText(names()) : '', askNames: state.settings.names.propose }),
+    onRecorded: (diary, entry, proposed) => {
+        diary.names ||= emptyNames();
+        const n = addProposals(diary.names, proposed, entry.id);
+        if (n) notify('info', `새 이름·표기 제안 ${n}개가 있습니다. 비망록 → 이름 탭에서 승인하세요.`);
+    },
 });
+const names = () => (state.diary.names ||= emptyNames());
+
+// ---------- C. 상태창 ----------
+// 규칙은 카드(또는 그룹)마다 settings.status.rules에 둡니다. 없으면 최근 응답으로 자동 감지해 저장합니다.
+function cardKey(c = ctx()) {
+    if (c.groupId) return `group:${c.groupId}`;
+    const ch = c.characters?.[c.characterId];
+    return ch?.avatar ? `char:${ch.avatar}` : null;
+}
+function cardName(c = ctx()) {
+    if (c.groupId) return c.groups?.find(g => g.id === c.groupId)?.name || '그룹';
+    return c.characters?.[c.characterId]?.name || '';
+}
+function currentRule() {
+    const k = cardKey();
+    return k ? state.settings.status.rules[k] || null : null;
+}
+function samples(n = 12) {
+    const chat = ctx().chat || [], out = [];
+    for (let i = chat.length - 1; i >= 0 && out.length < n; i--) if (isStory(chat[i]) && !chat[i].is_user && chat[i].mes) out.unshift(String(chat[i].mes));
+    return out;
+}
+async function displayScripts() {
+    const c = ctx();
+    let list = [];
+    try {
+        const engine = await import('/scripts/extensions/regex/engine.js');
+        if (typeof engine.getRegexScripts === 'function') list = engine.getRegexScripts({ allowedOnly: true }) || [];
+    } catch { /* 정규식 확장이 없거나 예전 판 */ }
+    if (!Array.isArray(list) || !list.length) list = [...(c.extensionSettings?.regex || []), ...(c.characters?.[c.characterId]?.data?.extensions?.regex_scripts || [])];
+    const out = [];
+    for (const s of list) {
+        if (!s || s.disabled || !s.markdownOnly || !Array.isArray(s.placement) || !s.placement.includes(2)) continue;
+        let find = s.findRegex;
+        if (s.substituteRegex && typeof c.substituteParams === 'function') { try { find = c.substituteParams(find); } catch { /* 그대로 */ } }
+        const re = toRegex(find);
+        if (re) out.push({ re, replace: s.replaceString || '' });
+    }
+    return out;
+}
+/** 규칙이 없으면 자동 감지해 저장합니다. force면 다시 감지(덮어씀). */
+async function ensureRule({ force = false } = {}) {
+    const k = cardKey();
+    if (!k || !state.settings.status.enabled) return null;
+    if (!force && state.settings.status.rules[k]) return state.settings.status.rules[k];
+    const sm = samples();
+    if (sm.length < (force ? 1 : 3)) return null;
+    const { rule } = detectRule(sm, await displayScripts());
+    if (rule) { state.settings.status.rules[k] = rule; ctx().saveSettingsDebounced(); }
+    return rule;
+}
+const userText = m => {
+    const ti = m?.extra?.ttk_input;
+    return ti?.original && ti.sent === darakHash(m.mes) ? String(ti.original) : String(m?.mes ?? '');
+};
+function statusTrack(until) {
+    const rule = currentRule(), d = state.diary;
+    if (!rule || !d || !state.settings.status.enabled) return null;
+    const chat = ctx().chat || [];
+    return track({ chat, isStory, rule, settings: state.settings.status, log: d.status || {}, until: until ?? chat.length - 1, userText });
+}
+const notifiedAnoms = new Set();
+const KIND_KO = { time: '시간 역행', missing: '칸 누락', jump: '수치 급변' };
+async function onReceived() {
+    if (!state.settings?.enabled || !state.settings.status.enabled || !state.diary) return;
+    await ensureRule();
+    const tr = statusTrack();
+    if (!tr) return;
+    for (const [k, a] of Object.entries(tr.anomalies)) {
+        const id = `${state.chatId}|${k}|${a.i}|${a.next}`;
+        if (notifiedAnoms.has(id)) continue;
+        notifiedAnoms.add(id);
+        const how = state.settings.status.policy[a.kind] === 'correct' ? '다음 생성에 정정 지시를 넣습니다' : '다음 생성에 직전값을 참고로 넣습니다';
+        notify('warning', `상태창 ${KIND_KO[a.kind]}: ${k} ${a.prev}${a.kind === 'missing' ? ' (빠짐)' : ` → ${a.next}`}. ${how}. 맞는 값이면 비망록 → 상태 탭에서 [인정]을 누르세요.`);
+    }
+    if (ui.isOpen) ui.render();
+}
 
 // ---------- 채팅 열기 ----------
 async function askMoved(oldChat, newChat) {
@@ -199,13 +285,24 @@ async function buildInjection(boundary, { peek = false } = {}) {
     return { ...r, cached: false };
 }
 
+function headerLine() {
+    const l = headerLang(ctx(), state.settings);
+    return HEADER[l.lang] || HEADER.en;
+}
+
 globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type) {
     const c = ctx();
     try {
         clearPrompts(c);
         if (!state.settings?.enabled || type === 'quiet') return;
         if (state.loading) await state.loading;
-        if (!state.diary || !state.diary.entries.length) return;
+        if (!state.diary) return;
+        // ③' 상태창 연속성 — 작은 변동 블록, 낮은 깊이. 리롤 중인 마지막 응답은 빼고 봅니다.
+        const full = c.chat || [];
+        const rerolling = (type === 'swipe' || type === 'regenerate') && full.length && !full.at(-1)?.is_user;
+        const sb = statusBlock(statusTrack(rerolling ? full.length - 2 : full.length - 1), state.settings.status, currentRule());
+        if (sb) c.setExtensionPrompt(KEYS.status, `${headerLine()}\n${sb}`, 1, state.settings.status.depth, false, 0);
+        if (!state.diary.entries.length) return;
         const r = await buildInjection(lastHidden(c.chat || []));
         // 숨긴 메시지는 이미 chat(프롬프트 사본)에 없으므로, 깊이 = 남은 메시지 수 → 남는 원문 바로 위
         if (r.sp.story) c.setExtensionPrompt(KEYS.story, `${r.header}\n${r.sp.story}`, 1, chat.length, false, 0);
@@ -239,11 +336,11 @@ const app = {
         if (!state.diary || recorder.running) return;
         if (all) {
             const c = ctx(), p = await recorder.pending(state.diary), size = state.settings.record.batchTokens;
-            if (p.tokens < size) { notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.'); return; }
+            if (p.tokens < size) { notify('info', '다 찬 장이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.'); return; }
             const calls = Math.floor(p.tokens / size);
             const html = `<h3>밀린 기록 시작</h3>
 <p>아직 기록 안 된 메시지 <b>${p.count.toLocaleString()}개</b>, 약 <b>${p.tokens.toLocaleString()}토큰</b>(어림)입니다.</p>
-<p>묶음 ${size.toLocaleString()}토큰 기준으로 사서를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 사서: ${escapeHtml(profileName(c, state.settings.librarian.profileId))}</p>
+<p>한 장 ${size.toLocaleString()}토큰 기준으로 서기를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 서기: ${escapeHtml(profileName(c, state.settings.scribe.profileId))}</p>
 <p>도중에 [중지]로 멈출 수 있고, 멈춘 곳부터 다시 이어 씁니다.</p>`;
             const r = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: '시작', cancelButton: '취소' });
             if (r !== 1) return;
@@ -253,17 +350,17 @@ const app = {
         else if (!recorder.running && !recorder.lastError) {
             const p = await recorder.pending(state.diary);
             if (!p.count) notify('info', '기록할 메시지가 없습니다. 마지막 유저 메시지 앞까지만 기록합니다.');
-            else if (!force) notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.');
+            else if (!force) notify('info', '다 찬 장이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.');
         }
         refreshPending();
     },
     stop: () => recorder.stop(),
-    testLibrarian: async () => {
+    testScribe: async () => {
         const s = state.settings, c = ctx();
-        const ids = [s.librarian.profileId];
-        if (s.librarian.fallbackProfileId && s.librarian.fallbackProfileId !== s.librarian.profileId) ids.push(s.librarian.fallbackProfileId);
+        const ids = [s.scribe.profileId];
+        if (s.scribe.fallbackProfileId && s.scribe.fallbackProfileId !== s.scribe.profileId) ids.push(s.scribe.fallbackProfileId);
         const out = [];
-        for (const id of ids) out.push({ id, name: profileName(c, id), role: out.length ? '대체' : '사서', ...(await testProfile(c, s, id)) });
+        for (const id of ids) out.push({ id, name: profileName(c, id), role: out.length ? '대체' : '서기', ...(await testProfile(c, s, id)) });
         return out;
     },
     pauseHiding: async () => {
@@ -317,12 +414,77 @@ const app = {
         };
         const nowHidden = chat.reduce((a, m) => a + (m?.is_system && m.extra?.[HIDE_FLAG] === true ? 1 : 0), 0);
         const remaining = chat.filter(m => !m?.is_system).length - hp.hid + hp.shown;
+        const sb = statusBlock(statusTrack(), state.settings.status, currentRule());
         return {
+            status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth,
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c), cache,
         };
     },
 };
+// ---------- 상태·이름 동작 ----------
+Object.assign(app, {
+    statusInfo: () => {
+        const rule = currentRule();
+        return { key: cardKey(), name: cardName(), rule, tr: statusTrack(), fields: rule ? allFields(rule) : [] };
+    },
+    redetect: async () => {
+        const rule = await ensureRule({ force: true });
+        notify(rule ? 'success' : 'warning', rule ? `상태창 규칙을 다시 감지했습니다 (${rule.blocks[0].name}, 칸 ${rule.blocks[0].fields.length}개).` : '최근 응답에서 상태창을 찾지 못했습니다. [AI 수정용 내보내기]로 규칙을 만들어 붙여 넣을 수 있습니다.');
+        ui.render();
+    },
+    exportRule: async () => exportForAI({ rule: currentRule(), samples: samples(3), scripts: await displayScripts(), cardName: cardName() }),
+    tryRule: text => {
+        const r = parseImportedRule(text);
+        if (r.error) return r;
+        return { ...r, preview: samples(3).map(s => parseStatus(s, r.rule)?.values || null) };
+    },
+    saveRule: rule => {
+        const k = cardKey();
+        if (!k) return;
+        state.settings.status.rules[k] = rule; ctx().saveSettingsDebounced();
+        notify('success', '상태창 규칙을 적용했습니다.'); ui.render();
+    },
+    clearRule: () => {
+        const k = cardKey();
+        if (!k) return;
+        delete state.settings.status.rules[k]; ctx().saveSettingsDebounced(); ui.render();
+    },
+    /** 이상 값을 맞는 값으로 인정(그 메시지 시점) */
+    acceptValue: async key => {
+        const tr = statusTrack(), a = tr?.anomalies[key];
+        if (!a) return;
+        const m = ctx().chat[a.i];
+        state.diary.status.accepts.push({ key, value: a.next, i: a.i, date: m?.send_date ?? null });
+        try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
+        ui.render();
+    },
+    /** 창에서 값 고치기(지금 마지막 이야기 메시지 시점에 적용) */
+    setValue: async (key, value) => {
+        const chat = ctx().chat || [];
+        let i = chat.length - 1;
+        while (i > 0 && !isStory(chat[i])) i--;
+        if (i < 0 || !String(value).trim()) return;
+        state.diary.status.manual.push({ key, value: String(value).trim(), i, date: chat[i]?.send_date ?? null });
+        if (state.diary.status.manual.length > 200) state.diary.status.manual.splice(0, 50);
+        try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
+        ui.render();
+    },
+    names: () => (state.diary ? names() : null),
+    approveName: async (id, mergeInto) => { approve(names(), id, mergeInto || null); await saveDiary(state.diary).catch(() => {}); ui.render(); },
+    ignoreName: async id => { ignore(names(), id); await saveDiary(state.diary).catch(() => {}); ui.render(); },
+    saveName: async entry => {
+        const e = cleanEntry(entry);
+        if (!e.canon) return;
+        const list = names().list, k = list.findIndex(x => x.id === e.id);
+        if (k < 0) list.push(e); else list[k] = e;
+        await saveDiary(state.diary).catch(() => {}); ui.render();
+    },
+    deleteName: async id => { const n = names(); n.list = n.list.filter(x => x.id !== id); await saveDiary(state.diary).catch(() => {}); ui.render(); },
+    glossaryText: () => glossaryText(names()),
+    substitutionText: () => substitutionText(names()),
+});
+
 const d0rev = () => state.diary?.rev || 0;
 const ui = new DiaryWindow(app);
 
@@ -333,6 +495,7 @@ const ui = new DiaryWindow(app);
     const ev = c.eventSource, T = c.eventTypes || c.event_types;
     ev.on(T.CHAT_CHANGED, () => { loadChat(); });
     ev.on(T.MESSAGE_SENT, onSent);
+    if (T.MESSAGE_RECEIVED) ev.on(T.MESSAGE_RECEIVED, () => { onReceived().catch(e => console.warn(TAG, '상태창 확인 오류', e)); });
     ev.on(T.GENERATION_STARTED, onGenerationStarted);
     for (const t of [T.MESSAGE_EDITED, T.MESSAGE_SWIPED, T.MESSAGE_DELETED, T.MESSAGE_SWIPE_DELETED]) if (t) ev.on(t, () => onChanged());
     ui.registerMenu();

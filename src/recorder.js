@@ -4,9 +4,17 @@
 // - 확정 범위: 마지막 유저 메시지 앞까지(리롤이 끝나고 다음 입력을 보낸 시점에 확정).
 // - 비망록이 숨긴 메시지도 이야기의 일부로 보고 기록·지문 계산에 넣습니다.
 import { cleanText, hash, parseRules } from './clean.js';
-import { writeRecord } from './librarian.js';
+import { writeRecord } from './scribe.js';
 
 export const HIDE_FLAG = 'bimangrok_hidden';
+
+/** 다락방 translation.js textHash와 같은 지문(FNV-1a 36진 + ':' + 길이) */
+export function darakHash(text) {
+    let h = 0x811c9dc5;
+    const s = String(text ?? '');
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(36) + ':' + s.length;
+}
 
 /** 글자 수 기반 토큰 어림값: 한중일 글자는 1자≈1토큰, 나머지는 4자≈1토큰 */
 export function estimateTokens(text) {
@@ -41,6 +49,20 @@ export class Recorder {
         if (this.cleanCache.size > 8000) this.cleanCache.clear();
         this.cleanCache.set(key, out);
         return out;
+    }
+
+    /**
+     * 서기에게 보낼 글. 지문(hash)과 달리 설정에 따라 바뀌어도 기록을 낡게 만들지 않습니다.
+     * - 유저 글: 다락방 입력 번역을 썼으면 번역 전 원문(ttk_input.original, 보낸 글과 지문이 맞을 때만)
+     * - 상태창 규칙의 블록도 뺍니다.
+     */
+    storyText(m, rules = this.rules()) {
+        let raw = String(m?.mes ?? '');
+        const ti = m?.extra?.ttk_input;
+        if (m?.is_user && this.getSettings().record.useOriginalInput && ti?.original && ti.sent === darakHash(raw)) raw = String(ti.original);
+        const extra = this.getExtraStrip?.() || [];
+        const set = this.getSettings().record;
+        return cleanText(raw, { stripCodeBlocks: set.stripCodeBlocks, rules: [...rules, ...extra] });
     }
 
     async tokens(text) {
@@ -118,7 +140,7 @@ export class Recorder {
     }
 
     /**
-     * 다음에 기록할 묶음. 가장 앞의 빈 곳부터, 묶음 크기만큼(끝은 되도록 캐릭터 응답에서) 자릅니다.
+     * 다음에 기록할 한 장. 가장 앞의 빈 곳부터, 한 장 분량만큼(끝은 되도록 캐릭터 응답에서) 자릅니다.
      * @returns {Promise<null | {from:number,to:number,lines:string[],tokens:number,full:boolean}>}
      */
     async nextBatch(diary) {
@@ -132,8 +154,8 @@ export class Recorder {
         for (let i = start; i < limit; i++) {
             const m = chat[i];
             if (!isStory(m)) continue;
-            if (covered[i]) { full = true; break; } // 뒤가 이미 기록된 빈틈은 묶음이 덜 차도 채웁니다
-            const t = this.text(m, rules);
+            if (covered[i]) { full = true; break; } // 뒤가 이미 기록된 빈틈은 장이 덜 차도 채웁니다
+            const t = this.storyText(m, rules);
             end = i;
             if (t) { lines.push(`#${i} ${m.name || (m.is_user ? 'User' : 'Character')}: ${t}`); tokens += await this.tokens(t); }
             if (tokens >= size && !m.is_user) { full = true; break; }
@@ -153,7 +175,7 @@ export class Recorder {
     /**
      * 대기열 실행.
      * @param {object} diary
-     * @param {{force?:boolean, max?:number}} opt force: 묶음이 덜 찼어도 확정 범위 끝까지 기록
+     * @param {{force?:boolean, max?:number}} opt force: 장이 덜 찼어도 확정 범위 끝까지 기록
      */
     async run(diary, { force = false, max = Infinity } = {}) {
         if (this.running) return 0;
@@ -177,10 +199,12 @@ export class Recorder {
                     continue;
                 }
                 const prev = this.previousEntry(diary, batch.from);
-                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to }, this.ctrl.signal);
+                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to, ...(this.getRoster?.() || {}) }, this.ctrl.signal);
                 // 기다리는 사이 채팅이 바뀌었으면 버립니다.
                 if (this.getCtx().getCurrentChatId?.() !== chatId) break;
-                this.addEntry(diary, batch, record, profileId);
+                const { names, ...rest } = record;
+                const entry = this.addEntry(diary, batch, rest, profileId);
+                this.onRecorded?.(diary, entry, names || []);
                 await this.save(diary);
                 done++;
                 this.progress = { done, total: Math.max(this.progress.total, done) };

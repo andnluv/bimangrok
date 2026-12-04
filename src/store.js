@@ -15,7 +15,7 @@ function toBase64(str) {
 }
 
 export function emptyDiary(id, chatId) {
-    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [] };
+    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] } };
 }
 
 export async function readFile(ctx, id) {
@@ -24,6 +24,8 @@ export async function readFile(ctx, id) {
     if (!res.ok) throw new Error(`기억 파일을 읽지 못했습니다 (HTTP ${res.status})`);
     const data = await res.json();
     if (!data || data.format !== FORMAT || !Array.isArray(data.entries)) throw new Error('기억 파일 형식이 맞지 않습니다');
+    data.status ||= { accepts: [], manual: [] };
+    data.names ||= { list: [], pending: [], ignored: [] };
     return data;
 }
 
