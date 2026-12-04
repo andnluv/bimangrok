@@ -27,7 +27,9 @@ const PAIR = /^\s*[-*•·▶►◆◇◈▪︎]?\s*(?:\[([^\]\n]{1,24})\]\s*[:�
 /** 블록 글에서 'key: value', '[key] value' 쌍을 읽습니다. 순서 유지, 같은 key는 처음 것. */
 export function genericPairs(text) {
     const out = new Map();
-    for (const piece of stripTags(text).split(/\n|\||｜|◆|◇|◈/)) {
+    let t = stripTags(text);
+    if (/^\s*\[[^\[\]]*\]\s*$/.test(t)) t = t.trim().slice(1, -1); // [칸: 값 | …] 한 줄
+    for (const piece of t.split(/\n|\||｜|◆|◇|◈/)) {
         const m = piece.match(PAIR);
         if (!m) continue;
         const key = (m[1] ?? m[2] ?? '').replace(/[*_`]/g, '').trim();

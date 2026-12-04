@@ -22,6 +22,20 @@ function h(tag, attrs = {}, ...kids) {
 }
 const btn = (label, onClick, { cls = '', ic = null, disabled = false } = {}) =>
     h('button', { type: 'button', class: `bmr-btn ${cls}`, onclick: onClick, disabled }, ic ? icon(ic, 16) : null, label ? h('span', {}, label) : null);
+async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return; } catch { /* 아래 방식 */ }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.append(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove();
+    if (!ok) throw new Error('클립보드에 복사하지 못했습니다');
+}
+function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 const fmt = n => Number(n || 0).toLocaleString('ko-KR');
 const when = t => { try { return new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 
@@ -65,9 +79,9 @@ export class DiaryWindow {
                 h('div', { class: 'bmr-title' }, icon('book', 20), h('strong', {}, '비망록'), h('span', { class: 'bmr-sub' }, `DIARY · v${VERSION}`)),
                 btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' })),
             h('nav', { class: 'bmr-tabs' },
-                ...[['records', '기록', 'list'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
+                ...[['records', '기록', 'list'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
                     h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
-            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
+            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
         const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
         this.root.replaceChildren(win);
         const body = this.root.querySelector('.bmr-body');
@@ -140,6 +154,145 @@ export class DiaryWindow {
         return card;
     }
 
+    // ---------- 상태 ----------
+    statusTab() {
+        const st = this.app.status();
+        if (!st.chatId) return h('p', { class: 'bmr-empty' }, '채팅을 열면 그 카드의 상태창이 여기에 보입니다.');
+        if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '불러오는 중입니다.');
+        const s = this.app.settings();
+        const info = this.app.statusInfo();
+        const wrap = h('div', { class: 'bmr-stack' });
+        if (!s.status.enabled) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, '상태창 연속성이 꺼져 있습니다. 설정 탭에서 켤 수 있습니다.'));
+        const rule = info.rule;
+        const ruleCard = h('section', { class: 'bmr-card' }, h('h3', {}, `상태창 규칙${info.name ? ` · ${info.name}` : ''}`));
+        if (!info.key) ruleCard.append(h('p', { class: 'bmr-note' }, '카드를 찾지 못했습니다.'));
+        else if (!rule) ruleCard.append(h('p', { class: 'bmr-note' }, '아직 규칙이 없습니다. 캐릭터 응답이 3개 이상 쌓이면 자동으로 감지합니다. 지금 감지하려면 [다시 감지]를 누르세요.'));
+        else {
+            const src = { auto: '자동 감지', imported: '붙여 넣은 규칙', manual: '직접 입력' }[rule.source] || rule.source;
+            for (const b of rule.blocks) {
+                ruleCard.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, b.name), h('span', {}, src)),
+                    h('pre', { class: 'bmr-pre' }, b.find),
+                    h('p', { class: 'bmr-note' }, b.fields.length ? b.fields.map(f => `${f.key}(${{ number: '수치', time: '시간', text: '글' }[f.type] || '글'}${f.required ? '·필수' : ''})`).join(' · ') : '블록 안의 「칸: 값」 줄을 전부 읽습니다.'));
+            }
+        }
+        ruleCard.append(h('div', { class: 'bmr-actions' },
+            btn('다시 감지', () => this.app.redetect(), { ic: 'refresh', disabled: !info.key }),
+            btn('AI 수정용 내보내기', () => this.exportRule(), { ic: 'copy', disabled: !info.key }),
+            rule ? btn('규칙 지우기', () => this.app.clearRule(), { ic: 'trash', cls: 'danger' }) : null),
+            h('p', { class: 'bmr-note' }, '감지가 틀리면 [AI 수정용 내보내기]를 누르세요. 규칙·최근 응답 예시·형식 설명이 담긴 글이 복사되고 파일로도 내려받아집니다. Claude나 GPT에 붙여 넣고 고칠 점을 적은 뒤, 답으로 받은 JSON을 아래에 붙여 넣으세요.'));
+        const ta = h('textarea', { class: 'bmr-input', rows: '5', placeholder: '고친 규칙 JSON(코드 블록째 붙여 넣어도 됩니다)', oninput: e => { this.ruleDraft = e.target.value; } });
+        ta.value = this.ruleDraft || '';
+        ruleCard.append(ta, h('div', { class: 'bmr-actions' }, btn('시험해 보기', () => { this.ruleTry = this.app.tryRule(ta.value); this.render(); }, { ic: 'play', disabled: !info.key })));
+        const t = this.ruleTry;
+        if (t?.error) ruleCard.append(h('p', { class: 'bmr-note bmr-warn' }, t.error));
+        else if (t?.rule) {
+            ruleCard.append(h('p', { class: 'bmr-note' }, '최근 응답 3개를 이 규칙으로 읽은 결과입니다.'),
+                ...t.preview.map((v, n) => h('pre', { class: 'bmr-pre' }, `예시 ${n + 1}: ${v ? Object.entries(v).map(([k, x]) => `${k}: ${x}`).join(' | ') : '(상태창 없음)'}`)),
+                h('div', { class: 'bmr-actions' }, btn('이 규칙 적용', () => { this.app.saveRule(t.rule); this.ruleTry = null; this.ruleDraft = ''; }, { ic: 'check', cls: 'primary' })));
+        }
+        wrap.append(ruleCard);
+
+        const tr = info.tr;
+        const vals = h('section', { class: 'bmr-card' }, h('h3', {}, '확정값'));
+        if (!tr || !Object.keys(tr.confirmed).length) vals.append(h('p', { class: 'bmr-note' }, '아직 읽은 값이 없습니다.'));
+        else {
+            const KIND = { time: '시간 역행', missing: '칸 누락', jump: '수치 급변' };
+            const SRC = { status: '상태창', ooc: 'OOC 정정', accepted: '인정함', manual: '직접 고침' };
+            const keys = [...new Set([...info.fields.map(f => f.key), ...Object.keys(tr.confirmed)])].filter(k => tr.confirmed[k] || tr.anomalies[k]);
+            for (const k of keys) {
+                const c = tr.confirmed[k], a = tr.anomalies[k];
+                const row = h('div', { class: `bmr-field${a ? ' bmr-anom' : ''}` },
+                    h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, k), h('span', {}, c ? `${c.v}` : '—')),
+                    c ? h('p', { class: 'bmr-meta' }, `#${c.i} · ${SRC[c.src] || c.src}`) : null);
+                if (a) row.append(h('p', { class: 'bmr-note bmr-warn' }, `${KIND[a.kind]} (#${a.i}): ${a.kind === 'missing' ? '최신 상태창에 이 칸이 없음' : `최신 값 ${a.next}`} · ${this.app.settings().status.policy[a.kind] === 'correct' ? '정정 지시를 넣는 중' : '직전값을 참고로 넣는 중'}`),
+                    a.kind !== 'missing' ? h('div', { class: 'bmr-actions small' }, btn(`인정 (${a.next})`, () => this.app.acceptValue(k), { ic: 'check' })) : null);
+                if (this.editingKey === k) {
+                    const inp = h('input', { class: 'bmr-input', value: c?.v || '' });
+                    row.append(inp, h('div', { class: 'bmr-actions small' },
+                        btn('저장', () => { this.app.setValue(k, inp.value); this.editingKey = null; }, { ic: 'check', cls: 'primary' }),
+                        btn('취소', () => { this.editingKey = null; this.render(); })));
+                } else row.append(h('div', { class: 'bmr-actions small' }, btn('고치기', () => { this.editingKey = k; this.render(); }, { ic: 'pen' })));
+                vals.append(row);
+            }
+        }
+        vals.append(h('p', { class: 'bmr-note' }, '채팅에서도 고칠 수 있습니다. 유저 메시지에 <OOC: HP=80, 시간=3일차 밤>처럼 쓰면 그 시점부터 확정값이 바뀝니다(칸 이름은 규칙의 key나 aliases). 다락방 입력 번역을 써도 번역 전 원문을 함께 봅니다.'));
+        wrap.append(vals);
+        return wrap;
+    }
+
+    async exportRule() {
+        try {
+            const text = await this.app.exportRule();
+            await copyText(text);
+            download(`bimangrok-status-rule-${new Date().toISOString().slice(0, 10)}.md`, text);
+            globalThis.toastr?.success?.('복사했고 파일로도 내려받았습니다.', '비망록');
+        } catch (e) { globalThis.toastr?.error?.(String(e?.message || e), '비망록'); }
+    }
+
+    // ---------- 이름 ----------
+    namesTab() {
+        const st = this.app.status();
+        if (!st.chatId) return h('p', { class: 'bmr-empty' }, '채팅을 열면 그 채팅의 이름 명부가 여기에 보입니다.');
+        if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '불러오는 중입니다.');
+        const n = this.app.names();
+        const KIND = { person: '인물', place: '장소', group: '세력·집단', term: '용어' };
+        const wrap = h('div', { class: 'bmr-stack' });
+        const pend = h('section', { class: 'bmr-card' }, h('h3', {}, `제안 ${n.pending.length}개`));
+        if (!n.pending.length) pend.append(h('p', { class: 'bmr-note' }, '서기가 기록할 때 명부에 없는 이름이나 다른 표기를 찾으면 여기에 제안합니다.'));
+        for (const p of n.pending) {
+            const sel = h('select', { class: 'bmr-input' }, h('option', { value: '' }, '새 이름으로 등록'), ...n.list.map(e => h('option', { value: e.id }, `${e.canon}의 다른 표기로`)));
+            sel.value = p.sameAs || '';
+            pend.append(h('div', { class: 'bmr-field' },
+                h('div', { class: 'bmr-row' }, h('strong', {}, p.name), h('span', { class: 'bmr-meta' }, [KIND[p.kind], p.lang].filter(Boolean).join(' · '))),
+                p.sameAsText ? h('p', { class: 'bmr-note' }, `서기 판단: 「${p.sameAsText}」와 같은 이름`) : null,
+                sel, h('div', { class: 'bmr-actions small' },
+                    btn('승인', () => this.app.approveName(p.id, sel.value), { ic: 'check', cls: 'primary' }),
+                    btn('무시', () => this.app.ignoreName(p.id), { ic: 'x' }))));
+        }
+        wrap.append(pend);
+
+        const list = h('section', { class: 'bmr-card' }, h('h3', {}, `명부 ${n.list.length}개`),
+            h('p', { class: 'bmr-note' }, '대표 표기는 서기가 기록에 쓰는 이름입니다. 언어별 표기와 다른 표기(흔들린 표기)를 모아 두면 기록할 때 대표 표기로 맞춥니다.'));
+        const editor = e => {
+            const d = { ...e, forms: { ...(e.forms || {}) }, variants: (e.variants || []).join(', ') };
+            const inp = (v, on, ph) => h('input', { class: 'bmr-input', value: v || '', placeholder: ph, oninput: ev => on(ev.target.value) });
+            const kind = h('select', { class: 'bmr-input', onchange: ev => { d.kind = ev.target.value; } }, ...Object.entries(KIND).map(([v, l]) => h('option', { value: v }, l)));
+            kind.value = d.kind || 'person';
+            return h('div', { class: 'bmr-field' },
+                inp(d.canon, v => { d.canon = v; }, '대표 표기'), kind,
+                ...['ko', 'zh', 'ja', 'en'].map(l => inp(d.forms[l], v => { d.forms[l] = v; }, { ko: '한국어', zh: '중국어', ja: '일본어', en: '영어' }[l])),
+                inp(d.variants, v => { d.variants = v; }, '다른 표기(쉼표로 구분)'),
+                h('div', { class: 'bmr-actions small' },
+                    btn('저장', () => { this.editingName = null; this.app.saveName(d); }, { ic: 'check', cls: 'primary' }),
+                    btn('취소', () => { this.editingName = null; this.render(); })));
+        };
+        if (this.editingName === 'new') list.append(editor({ kind: 'person' }));
+        for (const e of n.list) {
+            if (this.editingName === e.id) { list.append(editor(e)); continue; }
+            const forms = ['ko', 'zh', 'ja', 'en'].map(l => e.forms?.[l] ? `${l} ${e.forms[l]}` : '').filter(Boolean).join(' · ');
+            list.append(h('div', { class: 'bmr-field' },
+                h('div', { class: 'bmr-row' }, h('strong', {}, e.canon), h('span', { class: 'bmr-meta' }, KIND[e.kind] || '')),
+                forms ? h('p', { class: 'bmr-note' }, forms) : null,
+                e.variants?.length ? h('p', { class: 'bmr-note' }, `다른 표기: ${e.variants.join(', ')}`) : null,
+                h('div', { class: 'bmr-actions small' },
+                    btn('편집', () => { this.editingName = e.id; this.render(); }, { ic: 'pen' }),
+                    btn('삭제', () => this.app.deleteName(e.id), { ic: 'trash', cls: 'danger' }))));
+        }
+        list.append(h('div', { class: 'bmr-actions' }, btn('직접 추가', () => { this.editingName = 'new'; this.render(); }, { ic: 'plus' })));
+        wrap.append(list);
+
+        const copy = async (text, what) => {
+            if (!text) { globalThis.toastr?.info?.(`${what}에 넣을 항목이 없습니다.`, '비망록'); return; }
+            try { await copyText(text); globalThis.toastr?.success?.(`${what} 형식으로 복사했습니다.`, '비망록'); } catch (e) { globalThis.toastr?.error?.(String(e?.message || e), '비망록'); }
+        };
+        wrap.append(h('section', { class: 'bmr-card' }, h('h3', {}, '다락방으로 보내기'),
+            h('div', { class: 'bmr-actions' },
+                btn('용어집 복사', () => copy(this.app.glossaryText(), '용어집'), { ic: 'copy' }),
+                btn('이름 치환 복사', () => copy(this.app.substitutionText(), '이름 치환'), { ic: 'copy' })),
+            h('p', { class: 'bmr-note' }, '용어집: 한국어 표기가 있는 항목을 「원어 = 한국어」 줄로. 다락방 설정 › 용어집에 붙여 넣으세요. 이름 치환: 「다른 표기 → 대표 표기」 목록. 다락방 이름 치환에 항목별로 옮기세요. 다락방 설정은 비망록이 직접 고치지 않습니다.')));
+        return wrap;
+    }
+
     // ---------- 미리보기 ----------
     async runPreview() {
         this.previewData = { loading: true };
@@ -173,6 +326,7 @@ export class DiaryWindow {
             ca.keep ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '보이는 원문'), h('span', {}, `약 ${fmt(ca.visible)} / 상한 ${fmt(ca.keep)} · 하한 ${fmt(ca.low)}`)) : null,
             ca.untilRecord !== null ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 기록 확정까지'), h('span', {}, `약 ${fmt(ca.untilRecord)}토큰`)) : null,
             ca.deferred ? h('p', { class: 'bmr-note' }, '상한을 넘었지만 다음 기록 확정 때 함께 숨깁니다(미적중을 한 번으로 묶기).') : null));
+        if (d.status !== undefined) wrap.append(this.block('상태창 연속성', d.status, d.statusTokens, `깊이 ${d.statusDepth} · 매 턴 바뀔 수 있는 작은 블록`, d.header));
         wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
         return wrap;
     }
@@ -222,6 +376,7 @@ export class DiaryWindow {
             h('input', { class: 'bmr-input', type: 'number', min, max, step, placeholder, value: value ?? '', onchange: e => { onChange(e.target.value); save(); this.render(); } });
         const check = (value, label, onChange) => h('label', { class: 'bmr-check' },
             h('input', { type: 'checkbox', checked: value, onchange: e => { onChange(e.target.checked); save(); this.render(); } }), h('span', {}, label));
+        const sel = (value, onChange, opts) => { const x = h('select', { class: 'bmr-input', onchange: e => { onChange(e.target.value); save(); this.render(); } }, ...opts.map(([v, l]) => h('option', { value: v }, l))); x.value = value; return x; };
         const field = (label, control, note) => h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, label), control, note ? h('p', { class: 'bmr-note' }, note) : null);
         const section = (title, ...kids) => h('section', { class: 'bmr-card' }, h('h3', {}, title), ...kids);
 
@@ -253,6 +408,8 @@ export class DiaryWindow {
                     '아직 기록 안 된 원문이 이만큼 쌓이면, 다음 유저 입력을 보낼 때 장면 기록 하나를 씁니다. 리롤이 끝난 응답만 기록합니다.'),
                 field('자동 기록 한도 (장 수)', numInput(s.record.autoLimitBatches, v => { s.record.autoLimitBatches = Number(v) || 3; }, { min: 1, max: 50 }),
                     '밀린 양이 이 장 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 서기 호출이 몰리지 않게).'),
+                check(s.record.useOriginalInput, '다락방 입력 번역을 썼으면 번역 전 원문으로 유저 글 기록', v => { s.record.useOriginalInput = v; }),
+                check(s.names.propose, '서기가 새 이름·표기를 제안 (이름 탭에서 승인)', v => { s.names.propose = v; }),
                 check(s.record.stripCodeBlocks, '``` 코드 블록 빼고 기록 (상태창을 코드 블록에 넣는 카드용)', v => { s.record.stripCodeBlocks = v; }),
                 field('추가로 뺄 부분 (정규식, 한 줄에 하나)', rules,
                     ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),
@@ -261,6 +418,14 @@ export class DiaryWindow {
                     '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.'),
                 field('숨김 여유폭 (토큰)', numInput(s.keep.slackTokens, v => { s.keep.slackTokens = v === '' ? null : Math.max(0, Math.round(Number(v)) || 0); }, { min: 0, max: 500000, step: 1000, placeholder: `비우면 두 장 분량 (${(s.record.batchTokens * 2).toLocaleString()})` }),
                     '남은 원문이 원문 유지 범위를 넘을 때만, (범위 − 여유폭)까지 한 번에 숨깁니다. 매 턴 조금씩 숨기면 대화 기록 전체가 매번 캐시 미적중이 되기 때문입니다. 경계는 새 기록이 확정된 생성에서만 옮깁니다.')),
+            section('상태창 연속성',
+                check(s.status.enabled, '상태창 읽기 켜기', v => { s.status.enabled = v; }),
+                field('넣는 때', sel(s.status.inject, v => { s.status.inject = v; }, [['anomaly', '이상 값이 있을 때만'], ['always', '항상 확정값을 넣음'], ['off', '넣지 않음(창에 표시만)']])),
+                field('깊이', numInput(s.status.depth, v => { s.status.depth = Number(v) || 0; }, { min: 0, max: 50 }), '낮을수록 응답 직전에 들어갑니다. 매 턴 바뀔 수 있는 작은 블록이라 낮은 깊이에 둡니다.'),
+                ...[['time', '시간 역행'], ['missing', '칸 누락'], ['jump', '수치 급변']].map(([k, l]) =>
+                    field(l, sel(s.status.policy[k], v => { s.status.policy[k] = v; }, [['correct', '정정 지시 (직전값으로 이어 쓰게)'], ['note', '참고만 (직전값을 함께 넣음)'], ['off', '감시 안 함']]))),
+                field('급변 기준 (%)', numInput(Math.round(s.status.jumpRatio * 100), v => { s.status.jumpRatio = Math.max(1, Number(v) || 50) / 100; }, { min: 1, max: 1000, step: 5 }),
+                    '직전값(또는 80/100의 100 같은 최대치) 대비 이 비율보다 크게 바뀌면 급변으로 봅니다. 참고만으로 둔 종류는 다음 상태창이 같은 새 값을 다시 쓰면 정상으로 인정합니다.')),
             section('주입',
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),

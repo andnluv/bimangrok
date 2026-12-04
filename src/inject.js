@@ -4,7 +4,7 @@
 // 오래된 원문은 생성 시작 때 채팅에서 실제로 숨기고(is_system, 숨김 표시), 비망록이 숨긴 것만 비망록이 다시 풉니다.
 import { readYeokrin, detectLang } from './preset.js';
 
-export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene' };
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status' };
 const IN_CHAT = 1, SYSTEM = 0;
 
 export const HEADER = {

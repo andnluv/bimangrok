@@ -11,6 +11,7 @@ Rules:
 - Be concrete: who did what to whom, decisions, promises and conditions, firsts, changes in how characters address each other, secrets revealed (and who learned them), relationship shifts, injuries and physical states, important objects, dates and in-story time.
 - When knowledge is limited, say who knows (e.g. "told only Y", "X overheard").
 - The "Previous record" is context only. Do not repeat it.
+- If a Name roster is given, write each listed name in its roster form, even when the excerpt spells it differently.
 
 Return only one JSON object, no code fence, with this shape:
 {
@@ -23,8 +24,10 @@ Return only one JSON object, no code fence, with this shape:
     "present": ["characters present at the end"],
     "ongoing": "what is in progress at the end, one sentence",
     "continues": true
-  }
+  },
+  "names": []
 }
+"names" (only when asked for in the task): people, places, groups and invented terms that appear in the excerpt and are NOT already in the Name roster exactly as written. Shape: [{"name": "form as written", "lang": "ko|zh|ja|en", "kind": "person|place|group|term", "same_as": "roster name if this is another spelling of it, else empty"}]. Max 12. Omit names that are already in the roster.
 "continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
 
 const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
@@ -53,14 +56,19 @@ export function parseRecord(text) {
             present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
             ongoing: str(st.ongoing), continues: st.continues !== false,
         },
+        names: Array.isArray(obj.names) ? obj.names.filter(n => n && typeof n.name === 'string' && n.name.trim()).slice(0, 12).map(n => ({
+            name: n.name.trim().slice(0, 60), lang: ['ko', 'zh', 'ja', 'en'].includes(n.lang) ? n.lang : '',
+            kind: ['person', 'place', 'group', 'term'].includes(n.kind) ? n.kind : 'person', same_as: str(n.same_as).slice(0, 60),
+        })) : [],
     };
 }
 
-export function buildUserPrompt({ previous, lines, from, to }) {
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false }) {
     const prev = previous
         ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
         : '';
-    return `${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.`;
+    const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
+    return `${rs}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {
