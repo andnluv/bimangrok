@@ -1,0 +1,222 @@
+// B. 인연록 — 유저와 상대마다 하나, 상대끼리는 관계선.
+// 서기가 기록마다 남긴 변화(entry.bonds·entry.ties)를 기록 순서대로 접어서 만듭니다(순수 함수).
+// 그래서 기록을 지우거나 다시 쓰면 인연록도 저절로 따라 바뀝니다.
+// 사용자가 손댄 것(못박기·숨긴 항목·고친 글·인지 범위)은 diary.bonds에 따로 두고 위에 덮습니다.
+
+export const FACT_KINDS = ['first', 'promise', 'gift', 'date', 'like', 'secret', 'fact'];
+export const FACT_LABEL = { first: '처음', promise: '약속·조건', gift: '선물', date: '기념일', like: '취향', secret: '비밀', fact: '사실' };
+const uid = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+const str = (v, n = 300) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+const list = (v, n = 12) => (Array.isArray(v) ? v.map(x => str(x, 60)).filter(Boolean).slice(0, n) : []);
+
+export function emptyBonds() { return { pins: {}, edits: {}, ties: {} }; }
+
+/** 서기 응답의 bonds·ties·transient를 정리합니다. */
+export function parseBondParts(obj) {
+    const bonds = Array.isArray(obj?.bonds) ? obj.bonds.filter(b => b && str(b.with, 60)).slice(0, 8).map(b => ({
+        with: str(b.with, 60),
+        stage: str(b.stage, 80), why: str(b.stage_why, 200),
+        callsUser: str(b.calls_user, 60), userCalls: str(b.user_calls, 60),
+        facts: Array.isArray(b.facts) ? b.facts.filter(f => f && str(f.text)).slice(0, 8).map(f => ({
+            kind: FACT_KINDS.includes(f.kind) ? f.kind : 'fact', text: str(f.text), knownBy: list(f.known_by),
+        })) : [],
+        intimacy: str(b.intimacy, 400),
+    })) : [];
+    const ties = Array.isArray(obj?.ties) ? obj.ties.filter(t => t && str(t.from, 60) && str(t.to, 60) && str(t.feeling, 80)).slice(0, 8).map(t => ({
+        from: str(t.from, 60), to: str(t.to, 60), feeling: str(t.feeling, 80), note: str(t.note, 200),
+    })) : [];
+    const st = obj?.state && typeof obj.state === 'object' ? obj.state : {};
+    const transient = Array.isArray(st.transient) ? st.transient.filter(t => t && str(t.who, 60) && str(t.what, 200)).slice(0, 10).map(t => ({ who: str(t.who, 60), what: str(t.what, 200) })) : [];
+    return { bonds, ties, transient };
+}
+
+/**
+ * 인연록을 접습니다.
+ * @param {object} p
+ * @param {object[]} p.entries 기억 기록
+ * @param {object} [p.overlay] diary.bonds
+ * @param {(name:string)=>string} [p.resolve] 이름 → 대표 표기(명부)
+ * @param {string} [p.userName]
+ * @param {number} [p.sceneKeep] 관계별 최근 장면 이력 개수
+ */
+export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, userName = '', sceneKeep = 3, base = [], baseTies = [] }) {
+    const map = new Map(), ties = new Map();
+    const isUser = n => !!userName && norm(n) === norm(resolve(userName));
+    const get = name => {
+        let b = map.get(norm(name));
+        if (!b) { b = { name, stage: '', stageHistory: [], callsUser: '', userCalls: '', addressHistory: [], items: [], scenes: [], lines: [], last: -1 }; map.set(norm(name), b); }
+        return b;
+    };
+    // 인계받은 인연록이 밑바탕(이전 채팅). 새 기록이 그 위에 쌓입니다.
+    base.forEach((src, k) => {
+        const name = resolve(src.name);
+        if (!name || isUser(name)) return;
+        const b = get(name);
+        if (src.stage) { b.stage = src.stage; b.stageHistory.push({ stage: src.stage, why: '', at: '이전 채팅', from: '' }); }
+        b.callsUser = src.callsUser || b.callsUser; b.userCalls = src.userCalls || b.userCalls;
+        (src.items || []).forEach((x, j) => b.items.push({ id: `carry:${k}:${j}`, kind: x.kind, text: x.text, knownBy: (x.knownBy || []).map(resolve), at: '이전 채팅', i: -1 }));
+        for (const l of src.lines || []) b.lines.push({ text: l, at: '이전 채팅' });
+    });
+    for (const t of baseTies) {
+        const from = resolve(t.from), to = resolve(t.to);
+        if (from && to && norm(from) !== norm(to)) ties.set(`${norm(from)}>${norm(to)}`, { from, to, feeling: t.feeling, note: t.note, at: '이전 채팅', history: [] });
+    }
+    const pool = entries.filter(e => !e.stale && !e.empty).sort((a, b) => a.from.i - b.from.i);
+    for (const e of pool) {
+        const at = `#${e.from.i}–#${e.to.i}`;
+        (e.bonds || []).forEach((raw, k) => {
+            const name = resolve(raw.with);
+            if (!name || isUser(name)) return;
+            const b = get(name);
+            b.last = e.to.i;
+            if (raw.stage && norm(raw.stage) !== norm(b.stage)) {
+                b.stageHistory.push({ stage: raw.stage, why: raw.why, at, from: b.stage });
+                b.stage = raw.stage;
+            }
+            for (const [key, label] of [['callsUser', 'calls user'], ['userCalls', 'user calls']]) {
+                if (raw[key] && norm(raw[key]) !== norm(b[key])) { b.addressHistory.push({ who: label, form: raw[key], prev: b[key], at }); b[key] = raw[key]; }
+            }
+            (raw.facts || []).forEach((f, j) => {
+                const id = `${e.id}:${k}:${j}`;
+                b.items.push({ id, kind: f.kind, text: f.text, knownBy: (f.knownBy || []).map(resolve), at, i: e.to.i });
+            });
+            if (raw.intimacy) b.scenes.push({ text: raw.intimacy, at, i: e.to.i });
+        });
+        for (const q of e.quotes || []) {
+            const m = /^([^:：]{1,40})[:：]\s*(.+)$/.exec(q);
+            if (!m) continue;
+            const who = resolve(m[1].trim());
+            if (map.has(norm(who))) get(who).lines.push({ text: q, at });
+        }
+        for (const t of e.ties || []) {
+            const from = resolve(t.from), to = resolve(t.to);
+            if (!from || !to || norm(from) === norm(to)) continue;
+            const key = `${norm(from)}>${norm(to)}`;
+            const prev = ties.get(key);
+            ties.set(key, { from, to, feeling: t.feeling, note: t.note, at, history: [...(prev?.history || []), ...(prev ? [{ feeling: prev.feeling, at: prev.at }] : [])].slice(-5) });
+        }
+    }
+    // 사용자 손질 덮기
+    const ed = overlay.edits || {};
+    for (const b of map.values()) {
+        b.items = b.items.filter(x => !ed[x.id]?.hidden).map(x => {
+            const o = ed[x.id];
+            return o ? { ...x, text: o.text || x.text, knownBy: Array.isArray(o.knownBy) ? o.knownBy : x.knownBy, edited: true } : x;
+        });
+        b.scenes = b.scenes.slice(-Math.max(0, sceneKeep));
+        b.lines = b.lines.slice(-3);
+        b.pins = overlay.pins?.[norm(b.name)] || [];
+    }
+    // 기록에는 없지만 못박기만 있는 상대
+    for (const [k, pins] of Object.entries(overlay.pins || {})) {
+        if (!pins?.length || map.has(k)) continue;
+        const b = get(pins[0].name || k); b.pins = pins;
+    }
+    const tieList = [...ties.values()].filter(t => !overlay.ties?.[`${norm(t.from)}>${norm(t.to)}`]?.hidden);
+    return { bonds: [...map.values()].sort((a, b) => b.last - a.last), ties: tieList };
+}
+
+// ---------- 못박기 ----------
+export function addPin(overlay, name, text) {
+    const t = String(text || '').trim();
+    if (!name || !t) return null;
+    const k = norm(name);
+    const pin = { id: uid(), name, text: t.slice(0, 400), at: Date.now() };
+    (overlay.pins[k] ||= []).push(pin);
+    return pin;
+}
+export function removePin(overlay, id) {
+    for (const k of Object.keys(overlay.pins)) {
+        overlay.pins[k] = overlay.pins[k].filter(p => p.id !== id);
+        if (!overlay.pins[k].length) delete overlay.pins[k];
+    }
+}
+export function editItem(overlay, id, patch) {
+    const cur = overlay.edits[id] || {};
+    overlay.edits[id] = { ...cur, ...patch };
+}
+
+// ---------- 장면 상태(일시 상태는 장면이 바뀌면 만료) ----------
+/**
+ * 가장 최근 장면 상태와, 같은 장면이 이어지는 동안의 일시 상태(옷차림·부상·몸 상태 등).
+ * 앞 기록이 장면이 끝났다고(continues=false) 했거나 장소가 바뀌면 그 앞의 일시 상태는 버립니다.
+ */
+export function sceneState(entries) {
+    const pool = entries.filter(e => !e.stale && !e.empty).sort((a, b) => a.from.i - b.from.i);
+    const last = pool.at(-1);
+    if (!last) return null;
+    const st = last.state || {};
+    const trans = new Map();
+    for (let k = pool.length - 1; k >= 0; k--) {
+        const e = pool[k];
+        if (k < pool.length - 1) {
+            const s = e.state || {};
+            if (s.continues === false) break;
+            if (s.location && st.location && norm(s.location) !== norm(st.location)) break;
+        }
+        for (const t of e.state?.transient || []) if (!trans.has(norm(t.who))) trans.set(norm(t.who), t);
+    }
+    return { at: last.to.i, location: st.location || '', time: st.time || '', present: st.present || [], ongoing: st.ongoing || '', transient: [...trans.values()] };
+}
+
+export function sceneText(sc) {
+    if (!sc) return '';
+    const rows = [['Location', sc.location], ['Time', sc.time], ['Present', sc.present.join(', ')], ['In progress', sc.ongoing]].filter(([, v]) => v);
+    for (const t of sc.transient) rows.push([`Now (${t.who})`, t.what]);
+    if (!rows.length) return '';
+    return `<last_recorded_scene as_of="#${sc.at}">\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n"Now" lines are temporary and end with this scene. Newer messages override this.\n</last_recorded_scene>`;
+}
+
+// ---------- 주입 ----------
+/** 장면에 있는 상대. 기록의 Present가 없으면 대신 쓸 이름(1:1 카드 이름 등). */
+export function presentNames(sc, resolve, userName, fallback = []) {
+    const isUser = n => userName && norm(n) === norm(resolve(userName));
+    const p = (sc?.present || []).map(resolve).filter(n => n && !isUser(n));
+    return p.length ? p : fallback.map(resolve).filter(n => n && !isUser(n));
+}
+
+/** 인지 범위: 아는 사람이 정해진 항목은 장면에 있는 상대 중 누군가 알 때만. 일부만 알면 표시. */
+export function visibleTo(item, present) {
+    if (!item.knownBy?.length) return { show: true, note: '' };
+    const kb = new Set(item.knownBy.map(norm));
+    const knowers = present.filter(p => kb.has(norm(p)));
+    if (!knowers.length) return { show: false, note: '' };
+    return { show: true, note: ` (known only to: ${item.knownBy.join(', ')})` };
+}
+
+export function bondsText({ built, present, userName, settings }) {
+    const B = settings.bonds;
+    const want = new Set(present.map(norm));
+    const parts = [];
+    for (const b of built.bonds) {
+        if (!want.has(norm(b.name))) continue;
+        const rows = [];
+        if (b.stage) rows.push(`Stage: ${b.stage}${b.stageHistory.length > 1 ? ` (before: ${b.stageHistory.at(-1).from || '—'})` : ''}`);
+        const addr = [b.callsUser && `${b.name} calls ${userName || 'user'} "${b.callsUser}"`, b.userCalls && `${userName || 'User'} calls ${b.name} "${b.userCalls}"`].filter(Boolean);
+        if (addr.length) rows.push(`Address: ${addr.join('; ')}`);
+        for (const p of b.pins) rows.push(`Fixed (set by user, never contradict): ${p.text}`);
+        const items = [];
+        for (const it of b.items.slice().reverse()) {
+            if (items.length >= B.itemsPerBond) break;
+            const v = B.filterKnowledge ? visibleTo(it, present) : { show: true, note: it.knownBy?.length ? ` (known only to: ${it.knownBy.join(', ')})` : '' };
+            if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
+        }
+        if (items.length) rows.push(...items);
+        if (b.lines.length) rows.push(`Lines to remember: ${b.lines.map(l => l.text).join(' / ')}`);
+        if (b.scenes.length) rows.push(`Recent intimate scenes (vary; do not repeat the same acts or positions): ${b.scenes.map(s => s.text).join(' | ')}`);
+        if (rows.length) parts.push(`## ${b.name}\n${rows.join('\n')}`);
+    }
+    const ties = present.length > 1 ? built.ties.filter(t => want.has(norm(t.from)) && want.has(norm(t.to))) : [];
+    if (ties.length) parts.push(`## Between them\n${ties.map(t => `- ${t.from} → ${t.to}: ${t.feeling}${t.note ? ` (${t.note})` : ''}`).join('\n')}`);
+    if (!parts.length) return '';
+    return `<relationships with="${userName || 'user'}">\nRelationship ledger for characters in the current scene. Do not skip relationship stages. Characters only know what they witnessed or were told.\n\n${parts.join('\n\n')}\n</relationships>`;
+}
+
+/** 서기에게 보내는 지금 인연록(관계 단계·호칭·못박기 한 줄씩) */
+export function ledgerForScribe(built, max = 12) {
+    return built.bonds.slice(0, max).map(b => {
+        const bits = [b.stage && `stage: ${b.stage}`, b.callsUser && `calls user "${b.callsUser}"`, b.userCalls && `user calls "${b.userCalls}"`, ...b.pins.map(p => `FIXED: ${p.text}`)].filter(Boolean);
+        return bits.length ? `${b.name} — ${bits.join('; ')}` : '';
+    }).filter(Boolean).join('\n');
+}

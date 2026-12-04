@@ -1,0 +1,184 @@
+// 서기 — 장면 기록을 쓰는 모델 호출.
+import { parseBondParts } from './bonds.js';
+import { parsePlot } from './plot.js';
+// 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
+// 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
+
+export const SYSTEM_PROMPT = `You are the scribe for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
+
+Rules:
+- Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms, and short quoted lines exactly as written in the original script (Korean, Chinese, Japanese, etc.). Do not romanize or translate them.
+- Record what actually happened in the excerpt, including violence and sexual content, plainly and specifically, without euphemism, judgment, or warnings.
+- Record only what happened. Ignore out-of-character notes, status panels, and options that were not chosen. Do not invent or speculate.
+- Be concrete: who did what to whom, decisions, promises and conditions, firsts, changes in how characters address each other, secrets revealed (and who learned them), relationship shifts, injuries and physical states, important objects, dates and in-story time.
+- When knowledge is limited, say who knows (e.g. "told only Y", "X overheard").
+- The "Previous record" is context only. Do not repeat it.
+- If a Name roster is given, write each listed name in its roster form, even when the excerpt spells it differently.
+
+Return only one JSON object, no code fence, with this shape:
+{
+  "title": "short English title for this part (max 8 words)",
+  "logline": "one English sentence (max 25 words) saying what this part is about, like an episode blurb",
+  "summary": "English past-tense record, 3-10 sentences, dense with specifics",
+  "quotes": ["0-3 lines worth remembering, verbatim in the original language, with speaker: 'Name: line'"],
+  "state": {
+    "location": "where the scene stands at the end of the excerpt",
+    "time": "in-story date/time at the end, if known",
+    "present": ["characters present at the end"],
+    "ongoing": "what is in progress at the end, one sentence",
+    "continues": true,
+    "transient": [{"who": "Name", "what": "temporary condition right now: clothing, injury, drunk, aroused, soaked, etc."}]
+  },
+  "bonds": [],
+  "ties": [],
+  "plot": {"opened": [], "resolved": [], "diverged": []},
+  "names": []
+}
+"transient": temporary physical states that end with the scene. Never put them in "bonds".
+"names" (only when asked for in the task): people, places, groups and invented terms that appear in the excerpt and are NOT already in the Name roster exactly as written. Shape: [{"name": "form as written", "lang": "ko|zh|ja|en", "kind": "person|place|group|term", "same_as": "roster name if this is another spelling of it, else empty"}]. Max 12. Omit names that are already in the roster.
+"bonds" (only when asked for in the task): what changed in this excerpt between the User character and each other character. One object per character, only if something changed. Shape: [{"with": "Name", "stage": "relationship stage now, only if it changed (e.g. strangers, wary allies, friends, mutual crush, confessed, lovers, engaged, estranged)", "stage_why": "the event that changed it", "calls_user": "new name/nickname this character now uses for the User character, if changed", "user_calls": "new name/nickname the User character now uses for them, if changed", "facts": [{"kind": "first|promise|gift|date|like|secret|fact", "text": "lasting fact about the two of them, one sentence", "known_by": ["names who know it, only if knowledge is limited; else empty"]}], "intimacy": "if they had a sexual or intimate scene: acts, positions and where, plainly in one or two sentences; else empty"}]. Do not repeat facts already in the Relationship ledger. Never change or contradict anything marked FIXED.
+"ties" (only when asked for in the task): feelings between two non-User characters that appeared or changed. Shape: [{"from": "A", "to": "B", "feeling": "short phrase (jealous of, rival of, tolerates, allied with, protective of...)", "note": "why, short"}].
+"plot" (only when asked for in the task): story threads. "opened": new promises, setups, foreshadowing, unanswered mysteries, goals or conflicts that this excerpt introduces and that are not resolved in it, [{"kind": "promise|foreshadow|mystery|goal|conflict", "text": "one sentence"}], max 8; do not repeat ones already in the Open threads list. "resolved": ids from the Open threads list that this excerpt fulfils, breaks, answers or settles. "diverged": if the characters or world come from an existing work you know, lasting ways the story now departs from that work's canon because of this excerpt (one sentence each, max 6, not already in Known divergences); else empty.
+"continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
+
+const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
+
+export class ScribeError extends Error {
+    constructor(message, kind, detail = '') { super(message); this.kind = kind; this.detail = detail; }
+}
+
+/** 모델 응답에서 JSON 하나를 꺼냅니다. */
+export function parseRecord(text) {
+    let s = stripThinking(text);
+    s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    const a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a < 0 || b <= a) return null;
+    let obj;
+    try { obj = JSON.parse(s.slice(a, b + 1)); } catch { return null; }
+    if (!obj || typeof obj.summary !== 'string' || !obj.summary.trim()) return null;
+    const st = obj.state && typeof obj.state === 'object' ? obj.state : {};
+    const str = v => (typeof v === 'string' ? v.trim() : '');
+    const bp = parseBondParts(obj);
+    return {
+        title: str(obj.title).slice(0, 120) || 'Untitled',
+        logline: str(obj.logline).slice(0, 300),
+        summary: obj.summary.trim(),
+        quotes: Array.isArray(obj.quotes) ? obj.quotes.filter(q => typeof q === 'string' && q.trim()).map(q => q.trim()).slice(0, 5) : [],
+        state: {
+            location: str(st.location), time: str(st.time),
+            present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
+            ongoing: str(st.ongoing), continues: st.continues !== false, transient: bp.transient,
+        },
+        bonds: bp.bonds, ties: bp.ties, plot: parsePlot(obj),
+        names: Array.isArray(obj.names) ? obj.names.filter(n => n && typeof n.name === 'string' && n.name.trim()).slice(0, 12).map(n => ({
+            name: n.name.trim().slice(0, 60), lang: ['ko', 'zh', 'ja', 'en'].includes(n.lang) ? n.lang : '',
+            kind: ['person', 'place', 'group', 'term'].includes(n.kind) ? n.kind : 'person', same_as: str(n.same_as).slice(0, 60),
+        })) : [],
+    };
+}
+
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', askBonds = false, plot = '', askPlot = false }) {
+    const prev = previous
+        ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
+        : '';
+    const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
+    const us = userName ? `[User character] ${userName}\n\n` : '';
+    const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
+    const pl = askPlot ? `[Story threads — current, context only]\n${plot || 'Open threads: (none)'}\n\n` : '';
+    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
+}
+
+async function callProfile(ctx, profileId, system, user, L, signal) {
+    const svc = ctx.ConnectionManagerRequestService;
+    if (!svc) throw new ScribeError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
+    const override = { temperature: L.temperature };
+    if (L.reasoningOff) override.include_reasoning = false;
+    const res = await svc.sendRequest(profileId, [{ role: 'system', content: system }, { role: 'user', content: user }], L.maxTokens,
+        { stream: false, signal, extractData: true, includePreset: false, includeInstruct: true }, override);
+    return typeof res === 'string' ? res : String(res?.content ?? '');
+}
+
+async function callCurrent(ctx, system, user, L, signal) {
+    // generateRaw는 중지 신호를 받지 않습니다. 중지하면 응답을 기다리지 않고 바로 끝냅니다(응답은 버림).
+    const call = Promise.resolve(ctx.generateRaw({ prompt: user, systemPrompt: system, responseLength: L.maxTokens })).then(r => String(r ?? ''));
+    call.catch(() => {}); // 중지 뒤에 늦게 실패해도 처리되지 않은 거부로 남지 않게
+    if (!signal) return call;
+    if (signal.aborted) throw new ScribeError('중지했습니다', 'aborted');
+    return Promise.race([call, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new ScribeError('중지했습니다', 'aborted')), { once: true }))]);
+}
+
+/** 추론 모델이 붙이는 생각 블록을 걷어냅니다(그 안의 { [ 때문에 JSON을 잘못 찾지 않게). */
+export function stripThinking(text) {
+    return String(text || '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/^[\s\S]*?<\/(think|thinking|reasoning)>/i, '').trim();
+}
+
+export function profileName(ctx, id) {
+    if (!id) return '지금 쓰는 연결';
+    const p = ctx.extensionSettings?.connectionManager?.profiles?.find(x => x.id === id);
+    return p?.name || '(지워진 프로필)';
+}
+
+export function listProfiles(ctx) {
+    try { return ctx.ConnectionManagerRequestService?.getSupportedProfiles?.() || []; } catch { return []; }
+}
+
+/**
+ * 서기 연결로 한 번 묻습니다. parse가 null을 돌려주거나 거절이면 대체 프로필로 한 번 더 부릅니다.
+ * 번역·상대 시점 일기도 이 길을 씁니다.
+ * @returns {Promise<{value:any, profileId:string}>}
+ */
+export async function askScribe(ctx, settings, { system, user, maxTokens, parse, what = '서기' }, signal) {
+    const L = { ...settings.scribe, ...(maxTokens ? { maxTokens } : {}) };
+    const tries = [L.profileId];
+    if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
+    let last = null;
+    for (const pid of tries) {
+        let text;
+        try {
+            text = pid ? await callProfile(ctx, pid, system, user, L, signal) : await callCurrent(ctx, system, user, L, signal);
+        } catch (e) {
+            if (signal?.aborted || e?.kind === 'aborted') throw new ScribeError('중지했습니다', 'aborted');
+            last = new ScribeError(`${what} 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
+            continue;
+        }
+        const value = parse(text);
+        if (value !== null && value !== undefined) return { value, profileId: pid };
+        const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
+        last = new ScribeError(refused ? (what === '서기' ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `모델이 ${what} 요청을 거절했습니다 (${profileName(ctx, pid)})`) : `${what} 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+            refused ? 'refused' : 'format', text.slice(0, 300));
+    }
+    throw last || new ScribeError(`${what} 호출 실패`, 'call');
+}
+
+/**
+ * 기록 하나를 씁니다. 형식이 깨지거나 거절이면 대체 프로필로 한 번 더 부릅니다. 거절문은 저장하지 않습니다.
+ * @returns {Promise<{record:object, profileId:string}>}
+ */
+export async function writeRecord(ctx, settings, payload, signal) {
+    const { value, profileId } = await askScribe(ctx, settings, { system: SYSTEM_PROMPT, user: buildUserPrompt(payload), parse: parseRecord, what: '서기' }, signal);
+    return { record: value, profileId };
+}
+
+// ---------- 연결 시험 ----------
+export const TEST_EXCERPT = [
+    '#1 서윤: 「선배, 아직 안 갔어요?」 나는 우산을 접으며 연구실 문을 열었다.',
+    '#2 하진: 하진은 모니터에서 눈을 떼지 않은 채 대답했다. 「너 기다렸지. 비 오잖아.」 그는 의자에서 일어나 내 젖은 머리카락을 손끝으로 털어 주었다. 「다음부턴 전화해. 데리러 갈게.」',
+    '#3 서윤: 「…약속이에요?」',
+    '#4 하진: 「약속.」 그는 처음으로 내 이름을 부르며 웃었다. 「서윤아.」',
+];
+
+/**
+ * 프로필 하나만 따로 불러 기록 형식이 나오는지 봅니다. 대체 프로필로 넘기지 않습니다.
+ * @returns {Promise<{ok:boolean, ms:number, title?:string, summary?:string, keepsNames?:boolean, kind?:string, message?:string, detail?:string}>}
+ */
+export async function testProfile(ctx, settings, profileId) {
+    const one = { ...settings, scribe: { ...settings.scribe, profileId, fallbackProfileId: '' } };
+    const t0 = Date.now();
+    try {
+        const { record } = await writeRecord(ctx, one, { previous: null, lines: TEST_EXCERPT, from: 1, to: 4 });
+        const text = `${record.summary} ${record.quotes.join(' ')}`;
+        return { ok: true, ms: Date.now() - t0, title: record.title, summary: record.summary, keepsNames: /서윤|하진/.test(text) };
+    } catch (e) {
+        return { ok: false, ms: Date.now() - t0, kind: e?.kind || 'call', message: e?.message || String(e), detail: e?.detail || '' };
+    }
+}

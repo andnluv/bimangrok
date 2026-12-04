@@ -15,9 +15,9 @@
     font-family: "Pretendard", "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
     font-size: 14px; line-height: 1.55; overflow: hidden;
 }
-.bmr-win[data-theme="nocturne"] { --bg: #0F1217; --surface: #181C24; --raised: #1D222C; --text: #EEF1F5; --muted: #A8B0BE; --accent: #C3CAD6; --border: #3A414E; --danger: #E38C80; --warn: #E3C07A; --shadow: rgba(0, 0, 0, .55); }
-.bmr-win[data-theme="porcelain"] { --bg: #FBFBF7; --surface: #FFFFFF; --raised: #EDF1F9; --text: #1E2A4A; --muted: #5A6683; --accent: #2A4E9C; --border: #BFCBE4; --shadow: rgba(30, 42, 74, .16); }
-.bmr-win[data-theme="studio"] { --bg: #F3F5F8; --surface: #FFFFFF; --raised: #E9EDF3; --text: #1E2430; --muted: #5F6776; --accent: #46627F; --border: #DDE2EA; --shadow: rgba(30, 36, 48, .16); }
+.bmr-win[data-theme="nocturne"], .bmr-recap[data-theme="nocturne"] { --bg: #0F1217; --surface: #181C24; --raised: #1D222C; --text: #EEF1F5; --muted: #A8B0BE; --accent: #C3CAD6; --border: #3A414E; --danger: #E38C80; --warn: #E3C07A; --shadow: rgba(0, 0, 0, .55); }
+.bmr-win[data-theme="porcelain"], .bmr-recap[data-theme="porcelain"] { --bg: #FBFBF7; --surface: #FFFFFF; --raised: #EDF1F9; --text: #1E2A4A; --muted: #5A6683; --accent: #2A4E9C; --border: #BFCBE4; --shadow: rgba(30, 42, 74, .16); }
+.bmr-win[data-theme="studio"], .bmr-recap[data-theme="studio"] { --bg: #F3F5F8; --surface: #FFFFFF; --raised: #E9EDF3; --text: #1E2430; --muted: #5F6776; --accent: #46627F; --border: #DDE2EA; --shadow: rgba(30, 36, 48, .16); }
 
 .bmr-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .bmr-menu-icon { display: inline-flex; align-items: center; }
@@ -94,8 +94,64 @@ textarea.bmr-input { resize: vertical; font-family: ui-monospace, SFMono-Regular
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* v0.4 이야기 탭·지난 이야기 카드 */
+.bmr-head-actions { display: flex; align-items: center; gap: 6px; }
+.bmr-ko { font-size: 12px; padding: 4px 8px; }
+.bmr-ko.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.bmr-episodes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bmr-ep-btn { width: 100%; display: grid; grid-template-columns: auto 1fr; grid-template-areas: "no text" "no meta"; gap: 2px 10px; text-align: left; padding: 8px 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; font: inherit; }
+.bmr-ep-btn:hover, .bmr-ep-btn:focus-visible { border-color: var(--accent); }
+.bmr-ep-no { grid-area: no; color: var(--accent); font-weight: 600; font-size: 13px; padding-top: 1px; min-width: 2.6em; }
+.bmr-ep-text { grid-area: text; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bmr-ep-btn .bmr-meta { grid-area: meta; }
+.bmr-ep.stale .bmr-ep-btn { opacity: .65; }
+.bmr-logline { font-style: italic; }
+.bmr-journal { white-space: pre-wrap; background: var(--raised); border-radius: 10px; padding: 10px 12px; margin: 4px 0; line-height: 1.7; }
+.bmr-recap {
+    --bg: #F5F1E6; --surface: #FBF8EF; --raised: #EFEADB; --text: #2A2824; --muted: #6B675D; --accent: #7A5C44; --border: #E0DACB; --danger: #A2453A; --warn: #8A5A12; --shadow: rgba(59, 40, 26, .16);
+    position: fixed; z-index: 10040; top: 56px; left: 50%; transform: translateX(-50%);
+    width: min(560px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow-y: auto;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 14px 40px var(--shadow); padding: 4px;
+    font-family: "Pretendard", "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+    font-size: 14px; line-height: 1.55;
+}
+.bmr-recap .bmr-card { border: none; box-shadow: none; }
+
 @media (max-width: 640px) {
     .bmr-overlay { padding: 0; align-items: stretch; }
     .bmr-win { width: 100%; max-height: none; height: 100%; border-radius: 0; border: none; }
-    .bmr-tab { flex: 1; justify-content: center; padding: 10px 6px; }
+    .bmr-tabs { padding: 0 4px; gap: 0; }
+    .bmr-tab { flex: 1; flex-direction: column; justify-content: center; gap: 2px; padding: 8px 2px; font-size: 11px; min-width: 0; }
+    .bmr-tab span:last-child { white-space: nowrap; }
 }
+.bmr-anom { border-left: 3px solid var(--warn); padding-left: 8px; }
+
+.bmr-here { border-left: 3px solid var(--accent); }
+.bmr-item { padding: 6px 0; border-top: 1px dashed var(--border); }
+.bmr-item:first-of-type { border-top: none; }
+
+/* v0.5 막·권 */
+.bmr-layers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.bmr-layer { display: flex; flex-direction: column; gap: 6px; }
+.bmr-layer.volume { border: 1px solid var(--border); border-radius: 12px; padding: 8px; }
+.bmr-layer.volume > .bmr-layers { padding-left: 8px; }
+.bmr-layer.act > .bmr-episodes, .bmr-layer.open > .bmr-episodes { padding-left: 12px; border-left: 2px solid var(--border); }
+.bmr-layer-head { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "no text" "no meta"; gap: 2px 10px; padding: 2px 2px 0; }
+.bmr-layer-head .bmr-meta { grid-area: meta; }
+.bmr-layer.volume > div > .bmr-layer-head .bmr-ep-no { font-size: 14px; }
+.bmr-layer-sum > summary { cursor: pointer; font-size: 12px; color: var(--muted, inherit); opacity: .8; padding: 2px; }
+/* v0.5 약속·복선 */
+.bmr-card h4 { margin: 10px 0 4px; font-size: 13px; }
+.bmr-plots { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.bmr-plot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.bmr-plot.done .bmr-plot-text { opacity: .6; text-decoration: line-through; }
+.bmr-plot-text { flex: 1 1 12em; min-width: 0; }
+.bmr-chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); white-space: nowrap; }
+.bmr-add { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.bmr-add .bmr-input { flex: 1 1 12em; }
+.bmr-add .bmr-narrow { flex: 0 0 auto; width: auto; }
+
+/* v0.6 변경 기록 */
+.bmr-change { margin-top: 6px; }
+.bmr-change > summary, details.bmr-card > summary { cursor: pointer; }
