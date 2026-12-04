@@ -1,4 +1,5 @@
 // 서기 — 장면 기록을 쓰는 모델 호출.
+import { parseBondParts } from './bonds.js';
 // 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
 // 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
 
@@ -23,11 +24,17 @@ Return only one JSON object, no code fence, with this shape:
     "time": "in-story date/time at the end, if known",
     "present": ["characters present at the end"],
     "ongoing": "what is in progress at the end, one sentence",
-    "continues": true
+    "continues": true,
+    "transient": [{"who": "Name", "what": "temporary condition right now: clothing, injury, drunk, aroused, soaked, etc."}]
   },
+  "bonds": [],
+  "ties": [],
   "names": []
 }
+"transient": temporary physical states that end with the scene. Never put them in "bonds".
 "names" (only when asked for in the task): people, places, groups and invented terms that appear in the excerpt and are NOT already in the Name roster exactly as written. Shape: [{"name": "form as written", "lang": "ko|zh|ja|en", "kind": "person|place|group|term", "same_as": "roster name if this is another spelling of it, else empty"}]. Max 12. Omit names that are already in the roster.
+"bonds" (only when asked for in the task): what changed in this excerpt between the User character and each other character. One object per character, only if something changed. Shape: [{"with": "Name", "stage": "relationship stage now, only if it changed (e.g. strangers, wary allies, friends, mutual crush, confessed, lovers, engaged, estranged)", "stage_why": "the event that changed it", "calls_user": "new name/nickname this character now uses for the User character, if changed", "user_calls": "new name/nickname the User character now uses for them, if changed", "facts": [{"kind": "first|promise|gift|date|like|secret|fact", "text": "lasting fact about the two of them, one sentence", "known_by": ["names who know it, only if knowledge is limited; else empty"]}], "intimacy": "if they had a sexual or intimate scene: acts, positions and where, plainly in one or two sentences; else empty"}]. Do not repeat facts already in the Relationship ledger. Never change or contradict anything marked FIXED.
+"ties" (only when asked for in the task): feelings between two non-User characters that appeared or changed. Shape: [{"from": "A", "to": "B", "feeling": "short phrase (jealous of, rival of, tolerates, allied with, protective of...)", "note": "why, short"}].
 "continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
 
 const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
@@ -47,6 +54,7 @@ export function parseRecord(text) {
     if (!obj || typeof obj.summary !== 'string' || !obj.summary.trim()) return null;
     const st = obj.state && typeof obj.state === 'object' ? obj.state : {};
     const str = v => (typeof v === 'string' ? v.trim() : '');
+    const bp = parseBondParts(obj);
     return {
         title: str(obj.title).slice(0, 120) || 'Untitled',
         summary: obj.summary.trim(),
@@ -54,8 +62,9 @@ export function parseRecord(text) {
         state: {
             location: str(st.location), time: str(st.time),
             present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
-            ongoing: str(st.ongoing), continues: st.continues !== false,
+            ongoing: str(st.ongoing), continues: st.continues !== false, transient: bp.transient,
         },
+        bonds: bp.bonds, ties: bp.ties,
         names: Array.isArray(obj.names) ? obj.names.filter(n => n && typeof n.name === 'string' && n.name.trim()).slice(0, 12).map(n => ({
             name: n.name.trim().slice(0, 60), lang: ['ko', 'zh', 'ja', 'en'].includes(n.lang) ? n.lang : '',
             kind: ['person', 'place', 'group', 'term'].includes(n.kind) ? n.kind : 'person', same_as: str(n.same_as).slice(0, 60),
@@ -63,12 +72,14 @@ export function parseRecord(text) {
     };
 }
 
-export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false }) {
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', askBonds = false }) {
     const prev = previous
         ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
         : '';
     const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
-    return `${rs}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}`;
+    const us = userName ? `[User character] ${userName}\n\n` : '';
+    const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
+    return `${us}${rs}${lg}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {

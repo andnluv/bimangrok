@@ -1,13 +1,15 @@
-// 비망록 · DIARY — SillyTavern 장기기억·요약 확장 (v0.1 뼈대)
+// 비망록 · DIARY — SillyTavern 장기기억·요약 확장
 import { KEY, VERSION, loadSettings } from './src/settings.js';
+import { hash } from './src/clean.js';
 import { openDiary, writeFile } from './src/store.js';
 import { Recorder, isStory, HIDE_FLAG, darakHash } from './src/recorder.js';
-import { hidePlan, storyPlan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
+import { hidePlan, storyPlan, clearPrompts, headerLang, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
 import { profileName, testProfile } from './src/scribe.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
-import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames } from './src/names.js';
+import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm } from './src/names.js';
+import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -33,7 +35,10 @@ const recorder = new Recorder({
     getCtx: ctx, getSettings: () => state.settings, save: saveDiary,
     onChange: () => { if (ui.isOpen) ui.render(); }, notify,
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
-    getRoster: () => ({ roster: state.diary ? rosterText(names()) : '', askNames: state.settings.names.propose }),
+    getRoster: () => ({
+        roster: state.diary ? rosterText(names()) : '', askNames: state.settings.names.propose,
+        userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(built()) : '',
+    }),
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
         const n = addProposals(diary.names, proposed, entry.id);
@@ -41,6 +46,45 @@ const recorder = new Recorder({
     },
 });
 const names = () => (state.diary.names ||= emptyNames());
+
+// ---------- B. 인연록 ----------
+const overlay = () => (state.diary.bonds ||= emptyBonds());
+const resolveName = n => { const s = String(n || '').trim(); if (!s || !state.diary) return s; return findByForm(names(), s)?.canon || s; };
+let builtCache = null;
+const namesKey = () => hash(JSON.stringify(names().list));
+/** 기억 판 번호가 같으면 접은 결과를 다시 씁니다. */
+function built() {
+    const d = state.diary, key = `${d.id}|${d.rev || 0}|${d.entries.length}|${state.settings.bonds.sceneHistory}|${ctx().name1 || ''}|${namesKey()}`;
+    if (builtCache?.key === key) return builtCache.v;
+    const v = buildBonds({ entries: d.entries, overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory });
+    builtCache = { key, v };
+    return v;
+}
+/** 장면에 Present가 없을 때 쓸 상대: 1:1이면 카드 이름, 그룹이면 구성원 */
+function fallbackPresent(c = ctx()) {
+    if (c.groupId) {
+        const g = c.groups?.find(x => x.id === c.groupId);
+        return (g?.members || []).map(a => c.characters?.find(ch => ch.avatar === a)?.name).filter(Boolean);
+    }
+    return [c.characters?.[c.characterId]?.name || c.name2].filter(Boolean);
+}
+/** ② 인연록 블록 — 예산을 넘으면 항목·장면 이력을 줄입니다. */
+async function bondsPlan(sc) {
+    const s = state.settings;
+    const out = { text: '', tokens: 0, present: [] };
+    if (!s.bonds.inject) return out;
+    let b = built();
+    out.present = presentNames(sc, resolveName, ctx().name1 || '', fallbackPresent());
+    let set = s;
+    for (let n = 0; n < 5; n++) {
+        const text = bondsText({ built: b, present: out.present, userName: ctx().name1 || '', settings: set });
+        const t = text ? await count(text) : 0;
+        if (t <= s.bonds.budget || n === 4) { out.text = text; out.tokens = t; break; }
+        set = { ...set, bonds: { ...set.bonds, itemsPerBond: Math.max(1, Math.floor(set.bonds.itemsPerBond / 2)) } };
+        if (n >= 2) b = { ...b, bonds: b.bonds.map(x => ({ ...x, scenes: x.scenes.slice(-1), lines: [] })) };
+    }
+    return out;
+}
 
 // ---------- C. 상태창 ----------
 // 규칙은 카드(또는 그룹)마다 settings.status.rules에 둡니다. 없으면 최근 응답으로 자동 감지해 저장합니다.
@@ -132,7 +176,7 @@ async function loadChat() {
     const c = ctx();
     clearPrompts(c);
     recorder.stop();
-    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null;
+    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
     if (!state.chatId) { ui.render(); return; }
@@ -273,14 +317,15 @@ async function onGenerationStarted(type, _opts, dryRun) {
 // 매 턴 바뀌는 글자(턴 번호, 상대 시간, 언어 재판정 등)가 끼지 않게 — 프롬프트 캐시가 깨지지 않습니다.
 async function buildInjection(boundary, { peek = false } = {}) {
     const c = ctx(), s = state.settings, d = state.diary;
-    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens]);
+    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, c.name1 || '', namesKey()]);
     if (state.injCache?.key === key) return { ...state.injCache.r, cached: true };
     const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count });
     const lang = headerLang(c, s);
     const header = HEADER[lang.lang] || HEADER.en;
-    const last = s.inject.scene ? lastEntry(d.entries) : null;
-    const scene = last ? sceneBlock(last) : '';
-    const r = { sp, lang, header, scene, rev: d.rev || 0, since: Date.now() };
+    const sc = sceneState(d.entries);
+    const scene = s.inject.scene ? sceneText(sc) : '';
+    const bp = await bondsPlan(sc);
+    const r = { sp, bp, lang, header, scene, rev: d.rev || 0, since: Date.now() };
     if (!peek) state.injCache = { key, r };
     return { ...r, cached: false };
 }
@@ -305,7 +350,9 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
         if (!state.diary.entries.length) return;
         const r = await buildInjection(lastHidden(c.chat || []));
         // 숨긴 메시지는 이미 chat(프롬프트 사본)에 없으므로, 깊이 = 남은 메시지 수 → 남는 원문 바로 위
-        if (r.sp.story) c.setExtensionPrompt(KEYS.story, `${r.header}\n${r.sp.story}`, 1, chat.length, false, 0);
+        // ① 장면 요약과 ② 인연록은 한 덩어리로(순서 고정, 기억 판이 바뀔 때만 바뀜)
+        const fixed = [r.sp.story, r.bp.text].filter(Boolean).join('\n\n');
+        if (fixed) c.setExtensionPrompt(KEYS.story, `${r.header}\n${fixed}`, 1, chat.length, false, 0);
         if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
     } catch (e) {
         console.error(TAG, '주입 계산 오류', e);
@@ -416,7 +463,7 @@ const app = {
         const remaining = chat.filter(m => !m?.is_system).length - hp.hid + hp.shown;
         const sb = statusBlock(statusTrack(), state.settings.status, currentRule());
         return {
-            status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth,
+            status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth, bp: r.bp,
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c), cache,
         };
@@ -482,10 +529,40 @@ Object.assign(app, {
     },
     deleteName: async id => { const n = names(); n.list = n.list.filter(x => x.id !== id); await saveDiary(state.diary).catch(() => {}); ui.render(); },
     glossaryText: () => glossaryText(names()),
+    // 인연록
+    bonds: () => {
+        if (!state.diary) return null;
+        const sc = sceneState(state.diary.entries);
+        return { ...built(), scene: sc, present: presentNames(sc, resolveName, ctx().name1 || '', fallbackPresent()), userName: ctx().name1 || '' };
+    },
+    addPin: async (name, text) => { if (addPin(overlay(), name, text)) await touchBonds(); },
+    removePin: async id => { removePin(overlay(), id); await touchBonds(); },
+    /** 항목을 못박기로 옮깁니다(서기가 바꾸지 못하고, 기록을 다시 써도 남음). */
+    pinItem: async (name, item) => { addPin(overlay(), name, item.text); editItem(overlay(), item.id, { hidden: true }); await touchBonds(); },
+    hideItem: async id => { editItem(overlay(), id, { hidden: true }); await touchBonds(); },
+    editItem: async (id, patch) => { editItem(overlay(), id, patch); await touchBonds(); },
+    restoreItems: async () => { overlay().edits = {}; await touchBonds(); },
+    hideTie: async (from, to) => { const o = overlay(); o.ties ||= {}; o.ties[`${String(from).normalize('NFKC').trim().toLowerCase()}>${String(to).normalize('NFKC').trim().toLowerCase()}`] = { hidden: true }; await touchBonds(); },
+    /** 같은 사람이 다른 이름으로 갈라졌으면 명부에서 합칩니다(대표 표기 = into). */
+    mergeBond: async (from, into) => {
+        if (!from || !into || from === into) return;
+        const n = names();
+        let target = findByForm(n, into);
+        if (!target) { target = cleanEntry({ canon: into, kind: 'person' }); n.list.push(target); }
+        const src = findByForm(n, from);
+        const forms = src ? [src.canon, ...Object.values(src.forms || {}), ...(src.variants || [])] : [from];
+        if (src && src !== target) n.list = n.list.filter(x => x !== src);
+        for (const f of forms) if (f && f !== target.canon && !(target.variants || []).includes(f)) (target.variants ||= []).push(f);
+        // 못박기도 옮깁니다
+        const o = overlay(), k = s0 => String(s0).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+        for (const f of forms) { const pins = o.pins[k(f)]; if (pins && k(f) !== k(target.canon)) { (o.pins[k(target.canon)] ||= []).push(...pins.map(p => ({ ...p, name: target.canon }))); delete o.pins[k(f)]; } }
+        await touchBonds();
+    },
     substitutionText: () => substitutionText(names()),
 });
 
 const d0rev = () => state.diary?.rev || 0;
+async function touchBonds() { bump(state.diary); builtCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); }
 const ui = new DiaryWindow(app);
 
 // ---------- 시작 ----------

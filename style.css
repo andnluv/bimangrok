@@ -97,6 +97,12 @@ textarea.bmr-input { resize: vertical; font-family: ui-monospace, SFMono-Regular
 @media (max-width: 640px) {
     .bmr-overlay { padding: 0; align-items: stretch; }
     .bmr-win { width: 100%; max-height: none; height: 100%; border-radius: 0; border: none; }
-    .bmr-tab { flex: 1; justify-content: center; padding: 10px 6px; }
+    .bmr-tabs { padding: 0 4px; gap: 0; }
+    .bmr-tab { flex: 1; flex-direction: column; justify-content: center; gap: 2px; padding: 8px 2px; font-size: 11px; min-width: 0; }
+    .bmr-tab span:last-child { white-space: nowrap; }
 }
 .bmr-anom { border-left: 3px solid var(--warn); padding-left: 8px; }
+
+.bmr-here { border-left: 3px solid var(--accent); }
+.bmr-item { padding: 6px 0; border-top: 1px dashed var(--border); }
+.bmr-item:first-of-type { border-top: none; }
