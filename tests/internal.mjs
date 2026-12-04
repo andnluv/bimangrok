@@ -665,6 +665,213 @@ console.log('[v0.4 다시 열기 — 통합]');
     ok(S.read.recapOnOpen === true && S.read.autoTranslate === true && S.ui.ko === false, 'v0.4 설정 기본값');
 }
 
+// ---------- v0.5 ----------
+console.log('[v0.5 막·권 — 순수 함수]');
+{
+    const Ly = await import(R + '/src/layers.js');
+    const mk = (k, rec = {}) => ({ id: `e${k}`, from: { i: k * 10 }, to: { i: k * 10 + 9 }, title: `T${k}`, summary: `S${k}.`, quotes: [], state: { location: `loc${k}`, continues: true }, ...rec });
+    ok(Ly.canBreakAfter(mk(1, { state: { continues: false } }), mk(2)) === true, '막 경계: 장면 끝');
+    ok(Ly.canBreakAfter(mk(1), mk(2)) === true, '막 경계: 장소 바뀜');
+    ok(Ly.canBreakAfter(mk(1, { state: { location: 'bed', continues: true }, bonds: [{ with: 'Kai', intimacy: 'x' }] }), mk(2)) === false, '막 경계: 성적 장면 진행 중이면 안 끊음');
+    ok(Ly.canBreakAfter(mk(1, { state: { location: 'room' } }), mk(2, { state: { location: 'room' } })) === false, '막 경계: 같은 장소 이어짐');
+    const es = Array.from({ length: 10 }, (_, k) => mk(k));
+    const plan = Ly.planActs(es, [], { actMin: 3, actMax: 5 });
+    ok(plan.length === 3 && plan.every(g => g.length === 3) && !plan.flat().some(e => e.id === 'e9'), '막 나누기: 최소 단위·마지막 장은 남김', JSON.stringify(plan.map(g => g.map(e => e.id))));
+    const same = Array.from({ length: 12 }, (_, k) => mk(k, { state: { location: 'room', continues: true } }));
+    ok(Ly.planActs(same, [], { actMin: 3, actMax: 5 }).map(g => g.length).join() === '5,5', '막 나누기: 경계가 없으면 최대에서 끊음');
+    const acts = plan.map(g => Ly.makeAct(g, { title: 'A', summary: 'a.', quotes: [] }));
+    ok(Ly.planActs(es, acts, { actMin: 3, actMax: 5 }).length === 0, '이미 묶인 뒤엔 새 막 없음(경계 미확정)');
+    ok(Ly.planVolumes(acts, [], { volSize: 2 }).length === 1 && Ly.planVolumes(acts, [], { volSize: 4 }).length === 0, '권 묶기: 다 찬 것만');
+    const vols = [Ly.makeVolume(acts.slice(0, 2), { title: 'V', summary: 'v.', quotes: [] })];
+    const diary = { entries: structuredClone(es), acts: structuredClone(acts), volumes: structuredClone(vols) };
+    ok(Ly.resolveLayers(diary) === 0, '바뀐 것 없으면 그대로');
+    diary.entries[1].summary = 'changed';
+    ok(Ly.resolveLayers(diary) === 2 && diary.acts.length === 2 && diary.volumes.length === 0, '장이 바뀌면 그 막과 그 막이 든 권을 지움');
+    // ① 단위
+    const u = Ly.storyUnits({ entries: es, acts, volumes: vols, boundary: 99, recentEntries: 4, recentActs: 1 });
+    ok(u.map(x => x.level).join() === 'act,act,entry,entry,entry,entry', '① 단위: 최근 막은 권으로 안 접고, 최근 장과 겹치는 막은 장으로', u.map(x => `${x.level}:${x.item.id}`).join());
+    const u2 = Ly.storyUnits({ entries: es, acts, volumes: vols, boundary: 99, recentEntries: 1, recentActs: 1 });
+    ok(u2.map(x => x.level).join() === 'volume,act,entry', '① 단위: 권·막·장', u2.map(x => `${x.level}:${x.item.id}`).join());
+    const u3 = Ly.storyUnits({ entries: es, acts, volumes: vols, boundary: 45, recentEntries: 1, recentActs: 0 });
+    ok(u3.every(x => x.item.from.i <= 45) && u3[0].level === 'act', '① 단위: 경계 넘는 권은 안 씀');
+    ok(Ly.unitBlock(u2[0]).startsWith('### Volume 1 · #0–#59') && Ly.unitBlock(u2[1]).startsWith('### Act 3 ·'), '단위 블록 머리');
+    ok(Ly.parseLayer('```json\n{"title":"X","summary":"y."}\n```')?.title === 'X' && Ly.parseLayer('{"title":"X"}') === null, '막 응답 읽기');
+    const Rd = await import(R + '/src/reading.js');
+    const g = Ly.groupEpisodes(Rd.episodes(es), acts, vols);
+    ok(g.map(x => x.kind).join() === 'volume,act,open' && g[0].children.length === 2 && g[2].eps.length === 1, '회차 묶기: 권>막>회 + 진행 중', g.map(x => x.kind).join());
+}
+
+console.log('[v0.5 약속·복선 — 순수 함수]');
+{
+    const Pl = await import(R + '/src/plot.js');
+    const p = Pl.parsePlot({ plot: { opened: [{ kind: 'promise', text: 'Meet at dawn' }, { kind: 'weird', text: 'Odd' }, { text: '' }], resolved: ['e1:t0', { id: 'e1:t1' }], diverged: ['Kai survived'] } });
+    ok(p.opened.length === 2 && p.opened[1].kind === 'foreshadow' && p.resolved.join() === 'e1:t0,e1:t1' && p.diverged[0] === 'Kai survived', 'plot 응답 읽기');
+    const es = [
+        { id: 'e1', from: { i: 0 }, to: { i: 9 }, plot: { opened: [{ kind: 'promise', text: 'Meet at dawn' }, { kind: 'foreshadow', text: 'Old scar' }], resolved: [], diverged: ['Kai survived the war'] } },
+        { id: 'e2', from: { i: 10 }, to: { i: 19 }, plot: { opened: [{ kind: 'mystery', text: 'Who sent the letter' }], resolved: ['e1:t0'], diverged: [] } },
+        ...Array.from({ length: 12 }, (_, k) => ({ id: `x${k}`, from: { i: 20 + k * 10 }, to: { i: 29 + k * 10 }, plot: { opened: [], resolved: [], diverged: [] } })),
+    ];
+    const b = Pl.buildPlot({ entries: es });
+    ok(b.threads.length === 3 && b.threads.find(t => t.id === 'e1:t0').status === 'resolved' && b.threads.find(t => t.id === 'e1:t0').resolvedAt === 19, '접기: 풀림 처리');
+    ok(Pl.plotForScribe(b).includes('e1:t1 [foreshadow] Old scar') && !Pl.plotForScribe(b).includes('e1:t0'), '서기용 목록: 열린 것만, id 포함');
+    const txt = Pl.plotText(b, {});
+    ok(txt.includes('<open_threads>') && txt.includes('Old scar') && !txt.includes('Meet at dawn') && txt.includes('Kai survived the war'), '주입 블록');
+    const slow = Pl.plotText(b, { slowEvents: true, buriedAfter: 10 });
+    ok(!slow.includes('Old scar') && slow.includes('Who sent the letter') === false || slow.includes('Who sent'), '사건 줄이기: 오래 묻힌 복선 뺌', slow);
+    ok(!slow.includes('Old scar'), '사건 줄이기: Old scar(13회 묻힘) 제외');
+    const ov = Pl.emptyPlot();
+    Pl.editPlot(ov, 'e1:t1', { status: 'resolved' });
+    Pl.addPlot(ov, { type: 'thread', kind: 'goal', text: 'Find the sword', at: 5 });
+    Pl.addPlot(ov, { type: 'divergence', text: 'No coronation' });
+    const b2 = Pl.buildPlot({ entries: es, overlay: ov });
+    ok(b2.threads.find(t => t.id === 'e1:t1').status === 'resolved' && b2.threads.some(t => t.user && t.text === 'Find the sword') && b2.divergences.some(d => d.user), '덧씌움: 풀림 표시·직접 추가');
+    Pl.editPlot(ov, ov.added[0].id, { hidden: true });
+    ok(!Pl.buildPlot({ entries: es, overlay: ov }).threads.some(t => t.user), '직접 추가한 것 지우기');
+}
+
+console.log('[v0.5 검색 — 순수 함수]');
+{
+    const Se = await import(R + '/src/search.js');
+    const a = Se.unpackVec(Se.packVec([3, 4, 0])), b = Se.unpackVec(Se.packVec([3, 4, 0.01]));
+    ok(Math.abs(Se.cosine(a, b) - 1) < 0.01 && Math.abs(Se.cosine(a, [0, 0, 1])) < 0.05, '벡터 저장·코사인');
+    const fail = async () => { throw new TypeError('Failed to fetch'); };
+    let err = null;
+    try { await Se.embed({ apiKey: 'k', model: 'm', dims: 8 }, ['x'], 'query', { fetchFn: fail }); } catch (e) { err = e; }
+    ok(err instanceof Se.SearchError && /CORS/.test(err.message), '연결 실패 = CORS 안내');
+    err = null;
+    try { await Se.embed({ apiKey: 'k', model: 'm', dims: 8 }, ['x'], 'query', { fetchFn: async () => ({ ok: false, status: 401, text: async () => 'bad key' }) }); } catch (e) { err = e; }
+    ok(/키가 맞지 않/.test(err?.message) && err.detail === 'bad key', '401 안내');
+    err = null;
+    try { await Se.embed({ apiKey: '', model: 'm', dims: 8 }, ['x'], 'query'); } catch (e) { err = e; }
+    ok(/API 키가 없/.test(err?.message), '키 없음');
+    const chat = [{ is_user: true, mes: 'old' }, { is_user: false, mes: '<b>답</b> 응답' }, { is_user: true, mes: '용을 찾아간다', extra: {} }];
+    ok(Se.queryText(chat, { isStory: () => true }) === '답 응답\n용을 찾아간다', '쿼리 글: 직전 응답 + 유저 입력');
+}
+
+console.log('[v0.5 통합 — 막·권·약속·검색 주입]');
+{
+    const env = makeEnv({ chatId: 'chat-L', n: 80 });
+    const VOY = 'https://api.voyageai.com/v1/embeddings';
+    const vec = t => [((t.match(/dragon|용/g) || []).length) * 3, (t.match(/tea/g) || []).length + 0.2, 0.1, 0.05];
+    env.voy = []; env.voyFail = false;
+    env.scribe = (pid, m) => {
+        const from = +m[1], user = env.calls.at(-1).user;
+        const open = [...user.matchAll(/^(e[a-z0-9]+:t\d+) \[/gm)].map(x => x[1]);
+        return { content: JSON.stringify({ title: `Part ${from}`, logline: `Blurb ${from}.`, summary: from < 12 ? `The dragon attacked at ${from}.` : `They drank tea at ${from}.`, quotes: [],
+            state: { location: `loc${from}`, present: ['Kai'], continues: true },
+            plot: { opened: from === 0 ? [{ kind: 'promise', text: 'Meet at dawn' }, { kind: 'foreshadow', text: 'The old scar' }] : [], resolved: from > 20 ? open.filter(x => x.endsWith(':t0')) : [], diverged: from === 0 ? ['Kai never joined the army'] : [] } }) };
+    };
+    env.otherReply = msgs => {
+        if (msgs[0].content.includes('condense records')) { const r = msgs[1].content.match(/covering #(\d+)–#(\d+)/); return JSON.stringify({ title: `Layer ${r[1]}`, logline: `L ${r[1]}.`, summary: `Condensed ${r[1]}-${r[2]}.`, quotes: [] }); }
+        if (msgs[0].content.includes('into natural Korean')) { const arr = JSON.parse(msgs[1].content.slice(msgs[1].content.indexOf('['))); return JSON.stringify(arr.map(x => `한:${x}`)); }
+        return '[]';
+    };
+    const S = await boot(env, { record: { autoLimitBatches: 50 }, layers: { actMin: 2, actMax: 3, volSize: 2, recentEntries: 2, recentActs: 1 }, search: { enabled: true, apiKey: 'k', topK: 2, minScore: 0.5, depth: 4 } });
+    const base = globalThis.fetch;
+    globalThis.fetch = async (url, opt) => {
+        if (url !== VOY) return base(url, opt);
+        const b = JSON.parse(opt.body);
+        env.voy.push(b);
+        if (env.voyFail) throw new TypeError('Failed to fetch');
+        return { ok: true, status: 200, json: async () => ({ data: b.input.map((t, index) => ({ index, embedding: vec(t) })) }) };
+    };
+    const app = globalThis.__bimangrok;
+    await env.emit('ms'); await waitIdle(); await sleep(300);
+    let d = env.diary();
+    ok(d.entries.length >= 8 && d.acts.length >= 2 && d.volumes.length >= 1, '기록 뒤 막·권 자동 생성', `${d.entries.length}/${d.acts.length}/${d.volumes.length}`);
+    ok(d.acts.every(a => a.entryIds.length >= 2 && a.entryIds.length <= 3) && !d.acts.some(a => a.entryIds.includes(d.entries.at(-1).id)), '막 크기·마지막 장 제외');
+    ok(env.other.some(o => o.system.includes('condense records') && o.user.includes('Scene records to condense')) && env.other.some(o => o.user.includes('Acts to condense')), '막·권 서기 호출');
+    ok(env.calls.at(-1).user.includes('[Story threads') && env.calls.at(-1).user.includes('Include "plot"'), '서기에게 열린 목록 전달');
+    ok(Object.keys(d.vectors || {}).length === d.entries.length && env.voy[0].input_type === 'document' && env.voy[0].output_dimension === 512, '검색 색인(문서)');
+    const P = app.plot();
+    ok(P.threads.some(t => t.text === 'Meet at dawn' && t.status === 'resolved') && P.threads.some(t => t.text === 'The old scar') && P.divergences.length === 1, '약속 풀림 처리', JSON.stringify(P.threads.map(t => [t.text, t.status])));
+    // 주입
+    S.keep.tokens = 4000;
+    env.chat.push({ name: '수현', is_user: true, is_system: false, send_date: 'dq', mes: '용을 찾으러 동굴로 간다' });
+    await env.gen();
+    const inj = env.prompts.bimangrok_story.v;
+    ok(/### Volume 1 · /.test(inj) && /### Act \d+ · /.test(inj) && inj.includes('Volumes and acts condense'), '① 권·막 요약으로 접힘', inj.slice(0, 600));
+    ok(inj.includes('<open_threads>') && inj.includes('The old scar') && !inj.includes('Meet at dawn') && inj.includes('<divergences_from_canon>'), '① 덩어리 끝에 약속·복선·달라진 점', inj.slice(-700));
+    const rc = env.prompts.bimangrok_recall;
+    ok(rc?.v?.includes('<recalled_records>') && rc.d === 4 && rc.v.includes('dragon'), '찾은 기록 주입(깊이 4)', rc?.v);
+    const q1 = env.voy.filter(x => x.input_type === 'query').length;
+    ok(q1 === 1, '쿼리 한 번');
+    const pv = await app.preview();
+    ok(pv.sp.levels.volume >= 1 && pv.plot.includes('open_threads') && pv.recall.hits.length >= 1, '미리보기에 권·약속·찾은 기록', JSON.stringify([pv.sp.levels, pv.plot?.slice(0,80), pv.recall?.hits?.length]));
+    // 찾은 기록은 ①에 장 그대로 들어간 기록과 겹치지 않음
+    const det = pv.sp.detailed;
+    ok(pv.recall.hits.every(h => !det.has(h.e.id)), '찾은 기록은 ① 장 그대로 들어간 것 제외');
+    await env.gen('swipe');
+    ok(env.prompts.bimangrok_story.v === inj && env.voy.filter(x => x.input_type === 'query').length === q1, '같은 판·같은 쿼리면 그대로(캐시·재호출 없음)');
+    // 사용자 편집 → 판 번호 오르고 주입 바뀜
+    const rev = env.diary().rev;
+    const scar = app.plot().threads.find(t => t.text === 'The old scar');
+    await app.editPlot(scar.id, { hidden: true });
+    await env.gen();
+    ok(env.diary().rev === rev + 1 && !env.prompts.bimangrok_story.v.includes('The old scar'), '숨긴 복선은 빠짐(판 번호 오름)');
+    // 역린 사건 줄이기: 오래 묻힌 복선 빼기
+    await app.restorePlot();
+    env.ctx.chatCompletionSettings.prompt_order[0].order.push({ identifier: 'yr-progress-slow_events', enabled: true });
+    S.plot.buriedAfter = 2;
+    await env.gen();
+    ok(!env.prompts.bimangrok_story.v.includes('The old scar'), '사건 줄이기 켜면 묻힌 복선 안 넣음');
+    env.ctx.chatCompletionSettings.prompt_order[0].order.pop(); S.plot.buriedAfter = 10;
+    // 막 지우기 → 다시 묶음
+    d = env.diary();
+    const lastAct = d.acts.at(-1);
+    await app.dropLayer(lastAct.id);
+    ok(!env.diary().acts.some(a => a.id === lastAct.id), '막 지우기');
+    await app.buildLayers();
+    ok(env.diary().acts.length === d.acts.length, '다시 묶기');
+    // 장 고침 → 그 막 낡음 → 다시 묶을 때까지 장으로
+    const e0 = env.diary().acts[0].entryIds[0];
+    await app.editEntry(e0, 'Edited summary.');
+    await env.gen();
+    ok(!env.diary().acts.some(a => a.entryIds.includes(e0)), '장을 고치면 그 막·권을 지움');
+    // 검색 실패 → 한 번 알림, ①은 그대로
+    env.voyFail = true;
+    env.chat.push({ name: 'Kai', is_user: false, is_system: false, send_date: 'dr', mes: 'reply' }, { name: '수현', is_user: true, is_system: false, send_date: 'ds', mes: '차를 마신다 tea' });
+    const t0 = env.toasts.length;
+    await env.gen(); await env.gen();
+    ok(env.toasts.slice(t0).filter(([t, m]) => t === 'error' && /CORS/.test(m)).length === 1, '검색 실패 알림 한 번', JSON.stringify(env.toasts.slice(t0)));
+    ok(!env.prompts.bimangrok_recall?.v && env.prompts.bimangrok_story.v.includes('<story_record>'), '검색 실패해도 ①은 넣음');
+    env.voyFail = false;
+    // 브리핑
+    const bko = await app.briefing('ko');
+    ok(bko.includes('## 지난 줄거리(권·막)') && bko.includes('1권') && bko.includes('## 열린 약속·복선') && bko.includes('## 원작과 달라진 점'), '브리핑: 줄거리·약속·달라진 점', bko.slice(0, 400));
+    ok(app.groups().some(g => g.kind === 'volume') && app.groups().some(g => g.kind === 'open'), '회차 묶음 데이터');
+    ok(S.layers.enabled && S.plot.enabled && S.search.model === 'voyage-3.5-lite', 'v0.5 설정');
+    // 창 렌더(가짜 DOM) — 탭 7개 × 한국어 보기 켬/끔이 오류 없이 그려지는지
+    const mkEl = tag => { const el = { tag, children: [], attrs: {}, className: '', style: {}, value: '', checked: false,
+        append(...k) { this.children.push(...k); }, replaceChildren(...k) { this.children = k; }, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {}, remove() {},
+        querySelector: () => null, set innerHTML(v) { this._html = v; }, get textContent() { return this.children.map(c => (typeof c === 'string' ? c : c.textContent ?? c.data ?? '')).join(''); } }; return el; };
+    globalThis.Node = class {};
+    const realDoc = globalThis.document;
+    globalThis.document = { ...realDoc, createElement: mkEl, createTextNode: t => ({ data: t, textContent: t }), body: { append() {} } };
+    Object.setPrototypeOf(mkEl('x'), Node.prototype);
+    const { DiaryWindow } = await import(R + '/src/ui.js');
+    const w = new DiaryWindow(app);
+    // h()가 Node 인스턴스만 그대로 붙이므로, 가짜 요소도 Node로 보이게
+    const origCreate = globalThis.document.createElement;
+    globalThis.document.createElement = tag => Object.setPrototypeOf(origCreate(tag), Node.prototype);
+    w.root = globalThis.document.createElement('div');
+    let uiErr = null, text = '';
+    for (const ko of [false, true]) for (const tab of ['story', 'records', 'bonds', 'status', 'names', 'preview', 'settings']) {
+        S.ui.ko = ko; w.tab = tab;
+        try { w.render(); if (tab === 'story' || tab === 'settings') text += JSON.stringify(w.root, (k, v) => (k === 'attrs' || k === 'style' ? undefined : v)); } catch (e) { uiErr = `${tab}/${ko}: ${e?.stack || e}`; break; }
+    }
+    ok(!uiErr, '창 렌더 오류 없음', uiErr || '');
+    ok(text.includes('1권') && text.includes('진행 중') && text.includes('열린 약속·복선') && text.includes('검색 (Voyage)') && text.includes('계층 요약 (막·권)'), '창에 막·권·약속·검색 표시');
+    globalThis.document = realDoc; S.ui.ko = false;
+}
+
+console.log('[v0.5 기본값 — 검색 꺼짐]');
+{
+    const { normalize: nz } = await import(R + '/src/settings.js');
+    const z = nz({});
+    ok(z.search.enabled === false && z.search.dims === 512 && z.layers.actMax >= z.layers.actMin && nz({ layers: { actMin: 6, actMax: 3 } }).layers.actMax === 6, '설정 정규화');
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

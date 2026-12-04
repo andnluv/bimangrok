@@ -2,6 +2,7 @@
 // 여기 있는 것은 모두 읽기용입니다. 주입에는 쓰지 않으므로 프롬프트 캐시와 상관없습니다.
 import { hash } from './clean.js';
 import { FACT_LABEL } from './bonds.js';
+import { THREAD_LABEL } from './plot.js';
 
 const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -96,10 +97,10 @@ export const tieTexts = t => [t.feeling, t.note].filter(Boolean);
  * 상황판·인연록·최근 기록을 마크다운 하나로. tr(영어) → 보일 글(한국어 캐시 또는 그대로)
  * @param {object} p
  */
-export function briefing({ title, date, scene, status, built, entries, names = [], userName = '', recent = 8, tr = x => x, lang = 'ko' }) {
+export function briefing({ plot = null, outline = [], title, date, scene, status, built, entries, names = [], userName = '', recent = 8, tr = x => x, lang = 'ko' }) {
     const L = lang === 'ko'
-        ? { scene: '지금 장면', loc: '장소', time: '작중 시간', present: '함께 있음', ongoing: '진행 중', now: '지금', status: '상태창 확정값', bonds: '인연록', stage: '관계 단계', calls: '호칭', fixed: '못박기(유저 지정, 바꾸지 말 것)', known: '아는 사람', ties: '인물끼리', recent: '최근 이야기', names: '이름 명부', lines: '기억할 대사', none: '없음', also: '다른 표기' }
-        : { scene: 'Current scene', loc: 'Location', time: 'Time', present: 'Present', ongoing: 'In progress', now: 'Now', status: 'Status panel (confirmed)', bonds: 'Relationships', stage: 'Stage', calls: 'Address', fixed: 'Fixed (set by user, never contradict)', known: 'known only to', ties: 'Between characters', recent: 'Recent story', names: 'Name roster', lines: 'Lines to remember', none: 'none', also: 'also' };
+        ? { scene: '지금 장면', loc: '장소', time: '작중 시간', present: '함께 있음', ongoing: '진행 중', now: '지금', status: '상태창 확정값', bonds: '인연록', stage: '관계 단계', calls: '호칭', fixed: '못박기(유저 지정, 바꾸지 말 것)', known: '아는 사람', ties: '인물끼리', recent: '최근 이야기', names: '이름 명부', lines: '기억할 대사', none: '없음', also: '다른 표기', outline: '지난 줄거리(권·막)', threads: '열린 약속·복선', resolved: '풀린 것', diverge: '원작과 달라진 점' }
+        : { scene: 'Current scene', loc: 'Location', time: 'Time', present: 'Present', ongoing: 'In progress', now: 'Now', status: 'Status panel (confirmed)', bonds: 'Relationships', stage: 'Stage', calls: 'Address', fixed: 'Fixed (set by user, never contradict)', known: 'known only to', ties: 'Between characters', recent: 'Recent story', names: 'Name roster', lines: 'Lines to remember', none: 'none', also: 'also', outline: 'Story so far (volumes and acts)', threads: 'Open threads', resolved: 'Resolved', diverge: 'Divergences from canon' };
     const out = [`# ${title}`, `${date}`, ''];
     out.push(`## ${L.scene}`);
     if (scene) {
@@ -125,6 +126,19 @@ export function briefing({ title, date, scene, status, built, entries, names = [
     if (built?.ties?.length) {
         out.push('', `### ${L.ties}`);
         for (const t of built.ties) out.push(`- ${t.from} → ${t.to}: ${tr(t.feeling)}${t.note ? ` (${tr(t.note)})` : ''}`);
+    }
+    if (outline.length) {
+        out.push('', `## ${L.outline}`);
+        for (const o of outline) out.push(`- ${o.label} #${o.item.from.i}–#${o.item.to.i} · ${tr(o.item.title)} — ${tr(logline(o.item))}`);
+    }
+    if (plot) {
+        const open = plot.threads.filter(t => t.status === 'open'), done = plot.threads.filter(t => t.status === 'resolved');
+        const k = t => (lang === 'ko' ? THREAD_LABEL[t.kind] || t.kind : t.kind);
+        out.push('', `## ${L.threads}`);
+        if (!open.length) out.push(`- ${L.none}`);
+        for (const t of open) out.push(`- [${k(t)}] ${tr(t.text)} · #${t.from}`);
+        if (done.length) { out.push('', `### ${L.resolved}`); for (const t of done.slice(-10)) out.push(`- [${k(t)}] ${tr(t.text)} · #${t.from}→#${t.resolvedAt ?? '?'}`); }
+        if (plot.divergences.length) { out.push('', `## ${L.diverge}`); for (const x of plot.divergences) out.push(`- ${tr(x.text)}`); }
     }
     const rec = entries.filter(e => !e.empty && !e.stale).sort((a, b) => a.from.i - b.from.i).slice(-recent);
     out.push('', `## ${L.recent}`);

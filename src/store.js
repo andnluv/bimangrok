@@ -2,6 +2,7 @@
 // 채팅에는 chat_metadata.bimangrok = { id, chat } 만 남깁니다(채팅 파일이 커지지 않게).
 import { KEY } from './settings.js';
 import { emptyBonds } from './bonds.js';
+import { emptyPlot } from './plot.js';
 
 export const FORMAT = 'bimangrok/1';
 
@@ -16,7 +17,7 @@ function toBase64(str) {
 }
 
 export function emptyDiary(id, chatId) {
-    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds(), ko: {}, journals: {} };
+    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds(), ko: {}, journals: {}, acts: [], volumes: [], plot: emptyPlot(), vectors: {} };
 }
 
 export async function readFile(ctx, id) {
@@ -30,6 +31,10 @@ export async function readFile(ctx, id) {
     data.bonds = { ...emptyBonds(), ...(data.bonds || {}) };
     data.ko ||= {};
     data.journals ||= {};
+    data.acts ||= [];
+    data.volumes ||= [];
+    data.plot = { ...emptyPlot(), ...(data.plot || {}) };
+    data.vectors ||= {};
     return data;
 }
 

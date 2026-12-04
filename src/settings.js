@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -54,6 +54,29 @@ export const DEFAULTS = Object.freeze({
         briefRecent: 8,         // 전략 브리핑에 넣을 최근 기록 수
         journalEntries: 12,     // 상대 시점 일기에 넘길 최근 기록 수
     },
+    layers: {
+        enabled: true,          // 막·권 계층 요약
+        actMin: 3, actMax: 8,   // 막 하나에 장 수(장소·시간 전환에서 끊되 이 범위 안에서)
+        volSize: 5,             // 권 하나에 막 수
+        recentEntries: 4,       // ① 장면 요약에서 경계 가까운 장은 장 그대로
+        recentActs: 2,          // 그 앞 막 몇 개는 권으로 접지 않고 막 그대로
+    },
+    plot: {
+        enabled: true,          // 서기가 약속·복선·원작과 달라진 점을 함께 기록
+        inject: true,           // ① 덩어리 끝에 열린 약속·복선과 달라진 점을 붙임
+        divergences: true,      // 원작과 달라진 점도 넣기
+        buriedAfter: 10,        // 역린 '사건 줄이기'가 켜져 있으면 이만큼(장 수) 묻힌 복선·수수께끼는 넣지 않음
+        maxThreads: 20,
+    },
+    search: {
+        enabled: false,         // Voyage 검색
+        apiKey: '',
+        model: 'voyage-3.5-lite',
+        dims: 512,
+        topK: 3,
+        minScore: 0.35,
+        depth: 4,               // 찾은 기록을 넣는 깊이(매 턴 바뀌는 블록이라 ① 덩어리와 따로, 낮은 깊이). 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만 찾음
+    },
     ui: { theme: 'paper', ko: false },
 });
 
@@ -91,6 +114,21 @@ export function normalize(raw) {
         read: {
             recapOnOpen: r.read?.recapOnOpen !== false, recapEntries: num(r.read?.recapEntries, 1, 10, 3), autoTranslate: r.read?.autoTranslate !== false,
             briefRecent: num(r.read?.briefRecent, 1, 100, 8), journalEntries: num(r.read?.journalEntries, 1, 40, 12),
+        },
+        layers: {
+            enabled: r.layers?.enabled !== false, actMin: num(r.layers?.actMin, 2, 20, 3), actMax: Math.max(num(r.layers?.actMin, 2, 20, 3), num(r.layers?.actMax, 2, 40, 8)),
+            volSize: num(r.layers?.volSize, 2, 30, 5), recentEntries: num(r.layers?.recentEntries, 0, 50, 4), recentActs: num(r.layers?.recentActs, 0, 30, 2),
+        },
+        plot: {
+            enabled: r.plot?.enabled !== false, inject: r.plot?.inject !== false, divergences: r.plot?.divergences !== false,
+            buriedAfter: num(r.plot?.buriedAfter, 1, 200, 10), maxThreads: num(r.plot?.maxThreads, 1, 100, 20),
+        },
+        search: {
+            enabled: r.search?.enabled === true, apiKey: String(r.search?.apiKey || '').trim(),
+            model: typeof r.search?.model === 'string' && r.search.model.trim() ? r.search.model.trim() : 'voyage-3.5-lite',
+            dims: [256, 512, 1024, 2048].includes(Number(r.search?.dims)) ? Number(r.search.dims) : 512,
+            topK: num(r.search?.topK, 1, 10, 3), minScore: Math.min(0.95, Math.max(0, Number.isFinite(Number(r.search?.minScore)) ? Number(r.search.minScore) : 0.35)),
+            depth: num(r.search?.depth, 0, 50, 4),
         },
         ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper', ko: r.ui?.ko === true },
     };

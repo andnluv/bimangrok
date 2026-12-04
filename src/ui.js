@@ -6,6 +6,8 @@ import { listProfiles, profileName } from './scribe.js';
 import { parseRules } from './clean.js';
 import { FACT_LABEL } from './bonds.js';
 import { logline } from './reading.js';
+import { THREAD_KINDS, THREAD_LABEL } from './plot.js';
+import { MODELS } from './search.js';
 
 const MENU_ID = 'bimangrok_wand_item';
 
@@ -126,19 +128,7 @@ export class DiaryWindow {
         if (!r) { wrap.append(h('p', { class: 'bmr-empty' }, '아직 기록이 없습니다. 기록이 쌓이면 지난 이야기와 회차 목록이 여기에 생깁니다.')); return wrap; }
         wrap.append(this.recapBody(r, { inWindow: true }));
 
-        const eps = this.app.episodes();
-        const list = h('section', { class: 'bmr-card' }, h('h3', {}, `회차 ${eps.length}개`),
-            h('p', { class: 'bmr-note' }, '기록 하나가 한 회입니다. 누르면 그 회가 시작하는 메시지로 이동합니다. 막으로 묶는 것은 v0.5에서 들어옵니다.'));
-        const ol = h('ol', { class: 'bmr-episodes' });
-        for (const ep of [...eps].reverse()) {
-            ol.append(h('li', { class: `bmr-ep${ep.stale ? ' stale' : ''}` },
-                h('button', { type: 'button', class: 'bmr-ep-btn', onclick: () => this.app.jump(ep.from) },
-                    h('span', { class: 'bmr-ep-no' }, `${ep.no}화`),
-                    h('span', { class: 'bmr-ep-text' }, h('strong', {}, this.t(ep.title)), h('span', { class: 'bmr-note' }, this.t(ep.logline))),
-                    h('span', { class: 'bmr-meta' }, `#${ep.from}–#${ep.to}${ep.stale ? ' · 원문이 바뀜' : ''}`))));
-        }
-        list.append(ol);
-        wrap.append(list);
+        wrap.append(this.episodeList(), this.plotCard());
 
         const brief = h('section', { class: 'bmr-card' }, h('h3', {}, '전략 브리핑'),
             h('p', { class: 'bmr-note' }, `지금 장면·상태창 확정값·인연록(못박기·관계선 포함)·최근 기록 ${this.app.settings().read.briefRecent}개·이름 명부를 마크다운 하나로 묶습니다. 다른 AI에 붙여 넣고 다음 전개를 상의할 때 씁니다. 한국어판은 번역 안 된 글을 먼저 번역합니다.`),
@@ -148,6 +138,88 @@ export class DiaryWindow {
             this.briefBusy ? h('p', { class: 'bmr-note' }, '브리핑을 만드는 중입니다.') : null);
         wrap.append(brief);
         return wrap;
+    }
+
+    /** 회차 목록 — 권 > 막 > 회. 막에 아직 들지 않은 최근 회는 '진행 중' */
+    episodeList() {
+        const groups = this.app.groups(), eps = this.app.episodes(), li = this.app.layerInfo(), L = this.app.settings().layers;
+        const card = h('section', { class: 'bmr-card' }, h('h3', {}, `회차 ${eps.length}개${li?.acts ? ` · 막 ${li.acts}개` : ''}${li?.volumes ? ` · 권 ${li.volumes}개` : ''}`),
+            h('p', { class: 'bmr-note' }, L.enabled
+                ? `기록 하나가 한 회입니다. 회 ${L.actMin}~${L.actMax}개를 장소·시간이 바뀌는 곳에서 끊어 막으로, 막 ${L.volSize}개를 권으로 묶습니다. 누르면 그 회가 시작하는 메시지로 이동합니다.`
+                : '기록 하나가 한 회입니다. 막·권 묶기가 꺼져 있습니다(설정 → 계층 요약).'));
+        if (L.enabled) {
+            const busy = this.app.layersBusy();
+            card.append(h('div', { class: 'bmr-actions small' },
+                btn(busy ? '묶는 중…' : '지금 막·권 묶기', () => this.app.buildLayers(), { ic: 'refresh', disabled: busy || !(li?.nextActs || li?.nextVolumes) }),
+                h('span', { class: 'bmr-note' }, li?.nextActs || li?.nextVolumes ? `묶을 수 있는 막 ${li.nextActs}개 · 권 ${li.nextVolumes}개` : '기록이 확정될 때 자동으로 묶습니다.')));
+        }
+        const epItem = ep => h('li', { class: `bmr-ep${ep.stale ? ' stale' : ''}` },
+            h('button', { type: 'button', class: 'bmr-ep-btn', onclick: () => this.app.jump(ep.from) },
+                h('span', { class: 'bmr-ep-no' }, `${ep.no}화`),
+                h('span', { class: 'bmr-ep-text' }, h('strong', {}, this.t(ep.title)), h('span', { class: 'bmr-note' }, this.t(ep.logline))),
+                h('span', { class: 'bmr-meta' }, `#${ep.from}–#${ep.to}${ep.stale ? ' · 원문이 바뀜' : ''}`)));
+        const layerHead = (label, x) => {
+            const open = this.editing === x.id;
+            const head = h('div', { class: 'bmr-layer-head' },
+                h('span', { class: 'bmr-ep-no' }, label),
+                h('span', { class: 'bmr-ep-text' }, h('strong', {}, this.t(x.title)), h('span', { class: 'bmr-note' }, this.t(logline(x)))),
+                h('span', { class: 'bmr-meta' }, `#${x.from.i}–#${x.to.i}${x.edited ? ' · 고침' : ''}`));
+            const tools = h('div', { class: 'bmr-actions small' },
+                btn('', () => { this.editing = open ? null : x.id; this.render(); }, { cls: 'bmr-icon-btn', ic: 'pen' }),
+                btn('', () => this.app.dropLayer(x.id), { cls: 'bmr-icon-btn', ic: 'trash' }));
+            if (!open) return h('div', {}, head, h('details', { class: 'bmr-layer-sum' }, h('summary', {}, '요약 보기'), h('p', { class: 'bmr-summary' }, this.t(x.summary)), tools));
+            const ta = h('textarea', { class: 'bmr-input', rows: '7' }); ta.value = this.koOn ? this.t(x.summary) : x.summary;
+            return h('div', {}, head, ta, h('div', { class: 'bmr-actions small' },
+                btn('저장', async () => { this.editing = null; if (this.koOn && this.app.ko(x.summary) !== null) await this.app.editKo({ type: 'entry', id: x.id }, ta.value); else await this.app.editLayer(x.id, ta.value); }, { ic: 'check' }),
+                btn('취소', () => { this.editing = null; this.render(); }, { ic: 'x' })),
+                h('p', { class: 'bmr-note' }, '지우면 그 막(권)은 다시 묶음 대기로 돌아가 다음 기록 확정 때 새로 묶습니다.'));
+        };
+        const actBlock = g => h('li', { class: 'bmr-layer act' }, layerHead(`${g.no}막`, g.item), h('ol', { class: 'bmr-episodes' }, ...[...g.eps].reverse().map(epItem)));
+        const ol = h('ol', { class: 'bmr-layers' });
+        for (const g of [...groups].reverse()) {
+            if (g.kind === 'volume') ol.append(h('li', { class: 'bmr-layer volume' }, layerHead(`${g.no}권`, g.item), h('ol', { class: 'bmr-layers' }, ...[...g.children].reverse().map(actBlock))));
+            else if (g.kind === 'act') ol.append(actBlock(g));
+            else ol.append(h('li', { class: 'bmr-layer open' }, h('div', { class: 'bmr-layer-head' }, h('span', { class: 'bmr-ep-no' }, '진행 중'), h('span', { class: 'bmr-note' }, '아직 막으로 묶지 않은 회')), h('ol', { class: 'bmr-episodes' }, ...[...g.eps].reverse().map(epItem))));
+        }
+        card.append(ol);
+        return card;
+    }
+
+    /** 약속·복선과 원작과 달라진 점 */
+    plotCard() {
+        const P = this.app.plot(), s = this.app.settings();
+        const card = h('section', { class: 'bmr-card' }, h('h3', {}, '약속·복선 · 원작과 달라진 점'));
+        if (!s.plot.enabled) { card.append(h('p', { class: 'bmr-note' }, '꺼져 있습니다(설정 → 약속·복선). 켜면 다음 기록부터 서기가 함께 적습니다.')); return card; }
+        if (!P) return card;
+        const open = P.threads.filter(t => t.status === 'open'), done = P.threads.filter(t => t.status === 'resolved');
+        card.append(h('p', { class: 'bmr-note' }, `열림 ${open.length}개 · 풀림 ${done.length}개 · 달라진 점 ${P.divergences.length}개. 서기가 장마다 새로 생긴 것과 풀린 것을 적습니다. 열린 것과 달라진 점은 ① 덩어리 끝에 들어갑니다${s.plot.inject ? '' : '(지금은 넣지 않음)'}.`));
+        const row = (x, kind) => {
+            const isT = kind === 'thread';
+            return h('li', { class: `bmr-plot${x.status === 'resolved' ? ' done' : ''}` },
+                isT ? h('span', { class: 'bmr-chip' }, THREAD_LABEL[x.kind] || x.kind) : null,
+                h('span', { class: 'bmr-plot-text' }, this.t(x.text), h('span', { class: 'bmr-meta' }, ` #${x.from}${x.resolvedAt != null ? `→#${x.resolvedAt}` : ''}${x.user ? ' · 직접 추가' : ''}${x.edited ? ' · 고침' : ''}`)),
+                h('span', { class: 'bmr-actions small' },
+                    isT ? btn(x.status === 'open' ? '풀림' : '다시 열기', () => this.app.editPlot(x.id, { status: x.status === 'open' ? 'resolved' : 'open' }), { ic: x.status === 'open' ? 'check' : 'refresh' }) : null,
+                    btn('', async () => {
+                        const c = this.app.ctx();
+                        const cur = this.koOn ? this.t(x.text) : x.text;
+                        const v = await c.callGenericPopup?.('고칠 내용', c.POPUP_TYPE?.INPUT ?? 3, cur);
+                        if (typeof v !== 'string' || !v.trim() || v.trim() === cur) return;
+                        if (this.koOn) await this.app.editKo({ type: 'plot', id: x.id }, v); else await this.app.editPlot(x.id, { text: v.trim() });
+                    }, { cls: 'bmr-icon-btn', ic: 'pen' }),
+                    btn('', () => this.app.editPlot(x.id, { hidden: true }), { cls: 'bmr-icon-btn', ic: 'eyeOff' })));
+        };
+        card.append(h('h4', {}, '열린 약속·복선'), open.length ? h('ul', { class: 'bmr-plots' }, ...[...open].reverse().map(t => row(t, 'thread'))) : h('p', { class: 'bmr-note' }, '없음'));
+        if (done.length) card.append(h('details', {}, h('summary', {}, `풀린 것 ${done.length}개`), h('ul', { class: 'bmr-plots' }, ...[...done].reverse().map(t => row(t, 'thread')))));
+        card.append(h('h4', {}, '원작과 달라진 점'), P.divergences.length ? h('ul', { class: 'bmr-plots' }, ...P.divergences.map(x => row(x, 'div'))) : h('p', { class: 'bmr-note' }, '없음(원작이 있는 캐릭터·세계일 때만 서기가 적습니다)'));
+        const kind = h('select', { class: 'bmr-input bmr-narrow' }, ...[...THREAD_KINDS.map(k => [k, THREAD_LABEL[k]]), ['divergence', '달라진 점']].map(([v, l]) => h('option', { value: v }, l)));
+        const text = h('input', { class: 'bmr-input', type: 'text', placeholder: '영어로 쓰면 그대로, 한국어로 써도 됩니다' });
+        card.append(h('div', { class: 'bmr-add' }, kind, text, btn('추가', () => {
+            const v = text.value.trim(); if (!v) return;
+            this.app.addPlot(kind.value === 'divergence' ? 'divergence' : 'thread', kind.value, v);
+        }, { ic: 'plus' })), h('div', { class: 'bmr-actions small' }, btn('고친 것 모두 되돌리기', () => this.app.restorePlot(), { ic: 'refresh' })),
+        h('p', { class: 'bmr-note' }, '숨긴 항목은 목록과 주입에서 빠지고, 서기 기록을 다시 써도 남습니다. [되돌리기]는 숨김·풀림 표시·고친 글을 모두 서기 기록대로 돌립니다(직접 추가한 것은 남음).'));
+        return card;
     }
 
     async exportBriefing(lang) {
@@ -554,8 +626,16 @@ export class DiaryWindow {
             ca.untilRecord !== null ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 기록 확정까지'), h('span', {}, `약 ${fmt(ca.untilRecord)}토큰`)) : null,
             ca.deferred ? h('p', { class: 'bmr-note' }, '상한을 넘었지만 다음 기록 확정 때 함께 숨깁니다(미적중을 한 번으로 묶기).') : null));
         if (d.status !== undefined) wrap.append(this.block('상태창 연속성', d.status, d.statusTokens, `깊이 ${d.statusDepth} · 매 턴 바뀔 수 있는 작은 블록`, d.header));
-        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+        const lv = sp.levels || {};
+        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `${[lv.volume ? `권 ${lv.volume}` : '', lv.act ? `막 ${lv.act}` : '', `장 ${lv.entry ?? sp.storyEntries}`].filter(Boolean).join(' · ')}${sp.omitted ? ` · 예산 밖 ${sp.omitted}개 생략` : ''} · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
         if (d.bp) wrap.append(this.block('② 인연록', d.bp.text, d.bp.tokens, `상대 ${d.bp.present.join(', ') || '없음'} · ① 바로 아래 같은 덩어리`, d.header));
+        if (d.plot !== undefined) wrap.append(this.block('약속·복선 · 달라진 점', d.plot, d.plotTokens, '① 덩어리 끝 · 기억 판이 바뀔 때만 바뀜', d.header));
+        const rc = d.recall, ss = this.app.settings().search;
+        if (ss.enabled) {
+            const sub = rc?.error ? `오류: ${rc.error}` : rc?.hits?.length ? `${rc.hits.map(x => `#${x.e.from.i} (${x.score.toFixed(2)})`).join(', ')} · 깊이 ${d.recallDepth} · 매 턴 바뀔 수 있음` : `깊이 ${d.recallDepth}`;
+            wrap.append(this.block('찾은 기록 (마지막 생성 때)', rc?.text || '', d.recallTokens, sub, d.header));
+            if (!rc?.text) wrap.append(h('p', { class: 'bmr-note' }, rc?.error ? `검색 오류로 넣지 않았습니다: ${rc.error}` : '마지막 생성 때 넣은 것이 없습니다. 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만, 닮음 기준을 넘는 것만 넣습니다.'));
+        }
         wrap.append(this.block('③ 마지막 장면 상태', d.scene, d.sceneTokens, `깊이 ${this.app.settings().inject.sceneDepth} · 기록이 확정될 때만 바뀜`, d.header));
         return wrap;
     }
@@ -587,6 +667,31 @@ export class DiaryWindow {
         this.render();
         try { this.testState = { results: await this.app.testScribe() }; } catch (e) { this.testState = { error: String(e?.message || e) }; }
         if (this.root && this.tab === 'settings') this.render();
+    }
+
+    // ---------- 검색(Voyage) ----------
+    searchSection(section, field, check, numInput, sel) {
+        const s = this.app.settings(), S = s.search, info = this.app.searchInfo(), save = () => this.app.saveSettings();
+        const key = h('input', { class: 'bmr-input', type: 'password', autocomplete: 'off', placeholder: 'pa-…', value: S.apiKey, onchange: e => { S.apiKey = e.target.value.trim(); save(); this.render(); } });
+        const model = h('input', { class: 'bmr-input', type: 'text', list: 'bmr-voyage-models', value: S.model, onchange: e => { S.model = e.target.value.trim() || 'voyage-3.5-lite'; save(); this.render(); } });
+        const t = this.searchTest;
+        return section('검색 (Voyage)',
+            check(S.enabled, '검색 켜기 — 숨긴 구간의 기록 중 지금 장면과 닮은 것을 따로 넣음', v => { S.enabled = v; }),
+            field('API 키', key, '이 SillyTavern의 확장 설정에 그대로 저장됩니다. 브라우저에서 Voyage를 바로 부릅니다.'),
+            field('모델', h('div', {}, model, h('datalist', { id: 'bmr-voyage-models' }, ...MODELS.map(m => h('option', { value: m }))))),
+            field('벡터 크기', sel(String(S.dims), v => { S.dims = Number(v); }, [['256', '256'], ['512', '512 (기본)'], ['1024', '1024'], ['2048', '2048']]), '모델이나 크기를 바꾸면 기록을 다시 색인합니다.'),
+            field('넣을 기록 수', numInput(S.topK, v => { S.topK = Number(v) || 3; }, { min: 1, max: 10 })),
+            field('닮음 기준 (0~0.95)', numInput(S.minScore, v => { S.minScore = Math.min(0.95, Math.max(0, Number(v) || 0)); }, { min: 0, max: 0.95, step: 0.05 })),
+            field('깊이', numInput(S.depth, v => { S.depth = Math.max(0, Number(v) || 0); }, { min: 0, max: 50 }), '매 턴 바뀔 수 있는 블록이라 ① 덩어리와 따로, 낮은 깊이에 둡니다. 이 블록 아래쪽만 캐시가 다시 계산됩니다.'),
+            info ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '색인'), h('span', {}, `${fmt(info.indexed)}개${info.missing ? ` · 남은 ${fmt(info.missing)}개` : ''}${info.busy ? ' · 색인 중' : ''}`)) : null,
+            h('div', { class: 'bmr-actions' },
+                btn(t?.running ? '시험 중…' : '연결 시험', async () => { this.searchTest = { running: true }; this.render(); this.searchTest = await this.app.testSearch(); this.render(); }, { ic: 'play', disabled: !S.apiKey || !!t?.running }),
+                info ? btn('지금 색인', () => this.app.indexNow(), { ic: 'refresh', disabled: !S.enabled || !S.apiKey || info.busy || !info.missing }) : null,
+                info?.indexed ? btn('색인 지우기', () => this.app.clearIndex(), { ic: 'trash' }) : null),
+            t && !t.running ? (t.ok
+                ? h('p', { class: 'bmr-note' }, `연결됨 · ${(t.ms / 1000).toFixed(1)}초 · 벡터 ${t.dims} · 영어/한국어 예문 닮음 ${t.score.toFixed(2)}`)
+                : h('div', {}, h('p', { class: 'bmr-note bmr-warn' }, t.message), t.detail ? h('pre', { class: 'bmr-pre' }, t.detail) : null)) : null,
+            h('p', { class: 'bmr-note' }, '연결 시험이 「연결하지 못했습니다(CORS)」로 실패하면 브라우저 직접 호출이 막힌 것입니다. 그때는 서버 플러그인 방식이 필요합니다(아직 없음).'));
     }
 
     // ---------- 설정 ----------
@@ -671,6 +776,20 @@ export class DiaryWindow {
                 h('p', { class: 'bmr-note' }, '번역은 한 번 하면 기억 파일에 저장해 두고, 영어 기록이 바뀐 항목만 다시 번역합니다. 끄면 [번역하기]를 누를 때만 번역합니다. 번역과 일기는 주입과 상관없어 캐시를 깨지 않습니다.'),
                 field('전략 브리핑의 최근 기록 수', numInput(s.read.briefRecent, v => { s.read.briefRecent = Number(v) || 8; }, { min: 1, max: 100 })),
                 field('상대 시점 일기에 넘길 최근 기록 수', numInput(s.read.journalEntries, v => { s.read.journalEntries = Number(v) || 12; }, { min: 1, max: 40 }))),
+            section('계층 요약 (막·권)',
+                check(s.layers.enabled, '막·권 묶기 켜기 (기록이 확정될 때 서기가 묶음)', v => { s.layers.enabled = v; }),
+                field('막 하나의 회 수 (최소)', numInput(s.layers.actMin, v => { s.layers.actMin = Number(v) || 3; }, { min: 2, max: 20 })),
+                field('막 하나의 회 수 (최대)', numInput(s.layers.actMax, v => { s.layers.actMax = Number(v) || 8; }, { min: 2, max: 40 }), '최소를 넘은 뒤 장면이 끝나거나 장소·날이 바뀌는 곳에서 끊고, 최대에 닿으면 끊습니다. 성적 장면이 이어지는 중에는 끊지 않습니다.'),
+                field('권 하나의 막 수', numInput(s.layers.volSize, v => { s.layers.volSize = Number(v) || 5; }, { min: 2, max: 30 })),
+                field('① 장 그대로 둘 최근 회 수', numInput(s.layers.recentEntries, v => { s.layers.recentEntries = Math.max(0, Number(v) || 0); }, { min: 0, max: 50 }), '숨긴 구간 중 남는 원문에 가까운 회는 자세한 장 기록으로, 그 앞은 막·권 요약으로 넣습니다.'),
+                field('① 권으로 접지 않을 최근 막 수', numInput(s.layers.recentActs, v => { s.layers.recentActs = Math.max(0, Number(v) || 0); }, { min: 0, max: 30 }))),
+            section('약속·복선 · 원작과 달라진 점',
+                check(s.plot.enabled, '서기가 약속·복선·수수께끼·목표·갈등과 원작과 달라진 점을 함께 기록', v => { s.plot.enabled = v; }),
+                check(s.plot.inject, '열린 것을 ① 덩어리 끝에 넣기', v => { s.plot.inject = v; }),
+                check(s.plot.divergences, '원작과 달라진 점도 넣기', v => { s.plot.divergences = v; }),
+                field('넣을 열린 항목 수', numInput(s.plot.maxThreads, v => { s.plot.maxThreads = Number(v) || 20; }, { min: 1, max: 100 })),
+                field('묻힌 복선 기준 (회 수)', numInput(s.plot.buriedAfter, v => { s.plot.buriedAfter = Number(v) || 10; }, { min: 1, max: 200 }), '역린의 「사건 줄이기」가 켜져 있으면, 이만큼 지나도록 풀리지 않은 복선·수수께끼는 넣지 않습니다. 약속·목표·갈등은 그대로 넣습니다.')),
+            this.searchSection(section, field, check, numInput, sel),
             section('주입',
                 check(s.inject.scene, '③ 마지막 장면 상태 넣기 (장소·시간·함께 있는 인물·일시 상태)', v => { s.inject.scene = v; }),
                 field('③ 깊이', numInput(s.inject.sceneDepth, v => { s.inject.sceneDepth = Number(v) || 0; }, { min: 0, max: 50 }), '기록이 확정될 때만 바뀌는 작은 블록입니다.'),

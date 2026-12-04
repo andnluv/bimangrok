@@ -1,5 +1,6 @@
 // 서기 — 장면 기록을 쓰는 모델 호출.
 import { parseBondParts } from './bonds.js';
+import { parsePlot } from './plot.js';
 // 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
 // 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
 
@@ -30,12 +31,14 @@ Return only one JSON object, no code fence, with this shape:
   },
   "bonds": [],
   "ties": [],
+  "plot": {"opened": [], "resolved": [], "diverged": []},
   "names": []
 }
 "transient": temporary physical states that end with the scene. Never put them in "bonds".
 "names" (only when asked for in the task): people, places, groups and invented terms that appear in the excerpt and are NOT already in the Name roster exactly as written. Shape: [{"name": "form as written", "lang": "ko|zh|ja|en", "kind": "person|place|group|term", "same_as": "roster name if this is another spelling of it, else empty"}]. Max 12. Omit names that are already in the roster.
 "bonds" (only when asked for in the task): what changed in this excerpt between the User character and each other character. One object per character, only if something changed. Shape: [{"with": "Name", "stage": "relationship stage now, only if it changed (e.g. strangers, wary allies, friends, mutual crush, confessed, lovers, engaged, estranged)", "stage_why": "the event that changed it", "calls_user": "new name/nickname this character now uses for the User character, if changed", "user_calls": "new name/nickname the User character now uses for them, if changed", "facts": [{"kind": "first|promise|gift|date|like|secret|fact", "text": "lasting fact about the two of them, one sentence", "known_by": ["names who know it, only if knowledge is limited; else empty"]}], "intimacy": "if they had a sexual or intimate scene: acts, positions and where, plainly in one or two sentences; else empty"}]. Do not repeat facts already in the Relationship ledger. Never change or contradict anything marked FIXED.
 "ties" (only when asked for in the task): feelings between two non-User characters that appeared or changed. Shape: [{"from": "A", "to": "B", "feeling": "short phrase (jealous of, rival of, tolerates, allied with, protective of...)", "note": "why, short"}].
+"plot" (only when asked for in the task): story threads. "opened": new promises, setups, foreshadowing, unanswered mysteries, goals or conflicts that this excerpt introduces and that are not resolved in it, [{"kind": "promise|foreshadow|mystery|goal|conflict", "text": "one sentence"}], max 8; do not repeat ones already in the Open threads list. "resolved": ids from the Open threads list that this excerpt fulfils, breaks, answers or settles. "diverged": if the characters or world come from an existing work you know, lasting ways the story now departs from that work's canon because of this excerpt (one sentence each, max 6, not already in Known divergences); else empty.
 "continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
 
 const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
@@ -66,7 +69,7 @@ export function parseRecord(text) {
             present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
             ongoing: str(st.ongoing), continues: st.continues !== false, transient: bp.transient,
         },
-        bonds: bp.bonds, ties: bp.ties,
+        bonds: bp.bonds, ties: bp.ties, plot: parsePlot(obj),
         names: Array.isArray(obj.names) ? obj.names.filter(n => n && typeof n.name === 'string' && n.name.trim()).slice(0, 12).map(n => ({
             name: n.name.trim().slice(0, 60), lang: ['ko', 'zh', 'ja', 'en'].includes(n.lang) ? n.lang : '',
             kind: ['person', 'place', 'group', 'term'].includes(n.kind) ? n.kind : 'person', same_as: str(n.same_as).slice(0, 60),
@@ -74,14 +77,15 @@ export function parseRecord(text) {
     };
 }
 
-export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', askBonds = false }) {
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', askBonds = false, plot = '', askPlot = false }) {
     const prev = previous
         ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
         : '';
     const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
     const us = userName ? `[User character] ${userName}\n\n` : '';
     const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
-    return `${us}${rs}${lg}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}`;
+    const pl = askPlot ? `[Story threads — current, context only]\n${plot || 'Open threads: (none)'}\n\n` : '';
+    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {
