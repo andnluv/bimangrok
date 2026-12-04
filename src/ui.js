@@ -55,7 +55,7 @@ export class DiaryWindow {
         if (menu && !document.getElementById(MENU_ID)) {
             const item = h('div', { id: MENU_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0' },
                 h('div', { class: 'extensionsMenuExtensionButton bmr-menu-icon' }, icon('book', 16)), h('span', {}, '비망록'));
-            item.addEventListener('click', () => { this.open(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
+            item.addEventListener('click', () => { this.safeOpen(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
             item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); } });
             menu.append(h('div', { class: 'extension_container interactable', id: `${MENU_ID}_box` }, item));
         }
@@ -65,7 +65,7 @@ export class DiaryWindow {
                 h('div', { class: 'inline-drawer' },
                     h('div', { class: 'inline-drawer-toggle inline-drawer-header' }, h('b', {}, `비망록 · DIARY v${VERSION}`), h('div', { class: 'inline-drawer-icon fa-solid fa-circle-chevron-down down' })),
                     h('div', { class: 'inline-drawer-content' },
-                        h('div', { class: 'flex-container' }, h('input', { type: 'button', class: 'menu_button', value: '비망록 창 열기', onclick: () => this.open() })),
+                        h('div', { class: 'flex-container' }, h('input', { type: 'button', class: 'menu_button', value: '비망록 창 열기', onclick: () => this.safeOpen() })),
                         h('small', {}, '장기 기억·요약. 채팅 입력창 왼쪽 요술봉 메뉴의 「비망록」으로도 열 수 있습니다.')))));
         }
         if ((!menu || !panel || !document.getElementById(MENU_ID) || !document.getElementById(PANEL_ID)) && tries < 60) { setTimeout(() => this.registerMenu(tries + 1), 500); return; }
@@ -74,8 +74,27 @@ export class DiaryWindow {
 
     get isOpen() { return !!this.root; }
 
+    /** 메뉴·버튼에서 부르는 안전한 열기: 예외를 삼키지 않고 알림과 콘솔로 남깁니다. */
+    safeOpen(tab) {
+        try {
+            console.info('[비망록] 창 열기 요청');
+            this.open(tab);
+            const r = this.root, rect = r?.isConnected ? r.getBoundingClientRect() : null;
+            if (!rect || rect.width < 10 || rect.height < 10) {
+                console.error('[비망록] 창이 화면에 붙지 않았습니다', { connected: r?.isConnected, rect });
+                globalThis.toastr?.error?.('비망록 창을 화면에 붙이지 못했습니다. 콘솔(F12)의 [비망록] 로그를 확인하세요.', '비망록');
+            }
+        } catch (e) {
+            console.error('[비망록] 창 열기 실패', e);
+            try { this.root?.remove(); } catch { /* 무시 */ }
+            this.root = null;
+            globalThis.toastr?.error?.(`비망록 창을 열지 못했습니다: ${e?.message || e}`, '비망록');
+        }
+    }
+
     open(tab) {
         if (tab) this.tab = tab;
+        if (this.root && !this.root.isConnected) { document.removeEventListener('keydown', this.onKey, true); this.root = null; }
         if (this.root) { this.render(); return; }
         this.root = h('div', { class: 'bmr-overlay', onclick: e => { if (e.target === this.root) this.close(); } });
         this.onKey = e => { if (e.key === 'Escape' && this.root) { e.stopPropagation(); this.close(); } };
@@ -90,6 +109,14 @@ export class DiaryWindow {
         this.root?.remove(); this.root = null; this.editing = null;
     }
 
+    /** 탭 하나가 깨져도 창 전체가 비지 않도록 오류를 그 자리에 보여 줍니다. */
+    safeTab(fn) {
+        try { return fn(); } catch (e) {
+            console.error('[비망록] 탭 그리기 실패', e);
+            return h('div', { class: 'bmr-empty' }, `이 탭을 그리지 못했습니다: ${e?.message || e}`);
+        }
+    }
+
     render() {
         if (!this.root) return;
         const s = this.app.settings();
@@ -102,7 +129,7 @@ export class DiaryWindow {
             h('nav', { class: 'bmr-tabs' },
                 ...[['story', '이야기', 'bookOpen'], ['records', '기록', 'list'], ['bonds', '인연', 'heart'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
                     h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
-            h('div', { class: 'bmr-body' }, this.tab === 'story' ? this.storyTab() : this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
+            h('div', { class: 'bmr-body' }, this.safeTab(() => this.tab === 'story' ? this.storyTab() : this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab())));
         const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
         this.root.replaceChildren(win);
         const body = this.root.querySelector('.bmr-body');
