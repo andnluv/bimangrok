@@ -5,6 +5,7 @@ import { VERSION } from './settings.js';
 import { listProfiles, profileName } from './scribe.js';
 import { parseRules } from './clean.js';
 import { FACT_LABEL } from './bonds.js';
+import { logline } from './reading.js';
 
 const MENU_ID = 'bimangrok_wand_item';
 
@@ -41,7 +42,7 @@ const fmt = n => Number(n || 0).toLocaleString('ko-KR');
 const when = t => { try { return new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 
 export class DiaryWindow {
-    constructor(app) { this.app = app; this.root = null; this.tab = 'records'; this.editing = null; this.previewData = null; }
+    constructor(app) { this.app = app; this.root = null; this.tab = 'story'; this.recapEl = null; this.editing = null; this.previewData = null; }
 
     registerMenu(tries = 0) {
         const menu = document.getElementById('extensionsMenu');
@@ -78,16 +79,127 @@ export class DiaryWindow {
         const win = h('div', { class: 'bmr-win', 'data-theme': s.ui.theme, role: 'dialog', 'aria-label': '비망록' },
             h('header', { class: 'bmr-head' },
                 h('div', { class: 'bmr-title' }, icon('book', 20), h('strong', {}, '비망록'), h('span', { class: 'bmr-sub' }, `DIARY · v${VERSION}`)),
-                btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' })),
+                h('div', { class: 'bmr-head-actions' },
+                    h('button', { type: 'button', class: `bmr-btn bmr-ko${s.ui.ko ? ' on' : ''}`, 'aria-pressed': String(!!s.ui.ko), onclick: () => this.toggleKo() }, icon('languages', 16), h('span', {}, s.ui.ko ? '한국어' : 'English')),
+                    btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' }))),
             h('nav', { class: 'bmr-tabs' },
-                ...[['records', '기록', 'list'], ['bonds', '인연', 'heart'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
+                ...[['story', '이야기', 'bookOpen'], ['records', '기록', 'list'], ['bonds', '인연', 'heart'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
                     h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
-            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
+            h('div', { class: 'bmr-body' }, this.tab === 'story' ? this.storyTab() : this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
         const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
         this.root.replaceChildren(win);
         const body = this.root.querySelector('.bmr-body');
         if (body) body.scrollTop = scroll;
+        this.autoTranslate(this.app.visibleTexts?.() || []);
     }
+
+    // ---------- 한국어 보기 ----------
+    get koOn() { return !!this.app.settings().ui.ko; }
+    /** 한국어 보기면 번역 캐시, 없으면 영어 그대로 */
+    t(en) { if (!en || !this.koOn) return en; return this.app.ko(en) ?? en; }
+    toggleKo() { const s = this.app.settings(); s.ui.ko = !s.ui.ko; this.app.ctx().saveSettingsDebounced(); this.render(); }
+    autoTranslate(texts, force = false) {
+        if (!force && (!this.koOn || !this.app.settings().read.autoTranslate)) return;
+        if (this.app.translating() || !this.app.status().ready) return;
+        const n = texts.filter(x => x && this.app.ko(x) === null).length;
+        if (n) this.app.translateMissing(texts, { retry: force }).catch(() => {});
+    }
+    /** 번역 상태 줄(한국어 보기에서 아직 번역 안 된 글이 있을 때) */
+    koBar() {
+        if (!this.koOn) return null;
+        const texts = this.app.visibleTexts();
+        const n = new Set(texts.filter(x => x && this.app.ko(x) === null)).size;
+        if (!n) return null;
+        if (this.app.translating()) return h('p', { class: 'bmr-note' }, `번역 중… 남은 글 ${n}개. 끝나면 바로 바뀝니다.`);
+        return h('div', { class: 'bmr-actions' }, btn(`번역하기 (${n}개)`, () => this.autoTranslate(texts, true), { ic: 'languages' }),
+            h('span', { class: 'bmr-note' }, this.app.settings().read.autoTranslate ? '번역에 실패한 글이 있습니다. 다시 시도하세요.' : '자동 번역이 꺼져 있습니다.'));
+    }
+
+    // ---------- 이야기(A. 다시 열기) ----------
+    storyTab() {
+        const st = this.app.status();
+        if (!st.chatId) return h('p', { class: 'bmr-empty' }, '채팅을 열면 그 채팅의 지난 이야기가 여기에 보입니다.');
+        if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '불러오는 중입니다.');
+        const wrap = h('div', { class: 'bmr-stack' });
+        const bar = this.koBar(); if (bar) wrap.append(bar);
+        const r = this.app.recap();
+        if (!r) { wrap.append(h('p', { class: 'bmr-empty' }, '아직 기록이 없습니다. 기록이 쌓이면 지난 이야기와 회차 목록이 여기에 생깁니다.')); return wrap; }
+        wrap.append(this.recapBody(r, { inWindow: true }));
+
+        const eps = this.app.episodes();
+        const list = h('section', { class: 'bmr-card' }, h('h3', {}, `회차 ${eps.length}개`),
+            h('p', { class: 'bmr-note' }, '기록 하나가 한 회입니다. 누르면 그 회가 시작하는 메시지로 이동합니다. 막으로 묶는 것은 v0.5에서 들어옵니다.'));
+        const ol = h('ol', { class: 'bmr-episodes' });
+        for (const ep of [...eps].reverse()) {
+            ol.append(h('li', { class: `bmr-ep${ep.stale ? ' stale' : ''}` },
+                h('button', { type: 'button', class: 'bmr-ep-btn', onclick: () => this.app.jump(ep.from) },
+                    h('span', { class: 'bmr-ep-no' }, `${ep.no}화`),
+                    h('span', { class: 'bmr-ep-text' }, h('strong', {}, this.t(ep.title)), h('span', { class: 'bmr-note' }, this.t(ep.logline))),
+                    h('span', { class: 'bmr-meta' }, `#${ep.from}–#${ep.to}${ep.stale ? ' · 원문이 바뀜' : ''}`))));
+        }
+        list.append(ol);
+        wrap.append(list);
+
+        const brief = h('section', { class: 'bmr-card' }, h('h3', {}, '전략 브리핑'),
+            h('p', { class: 'bmr-note' }, `지금 장면·상태창 확정값·인연록(못박기·관계선 포함)·최근 기록 ${this.app.settings().read.briefRecent}개·이름 명부를 마크다운 하나로 묶습니다. 다른 AI에 붙여 넣고 다음 전개를 상의할 때 씁니다. 한국어판은 번역 안 된 글을 먼저 번역합니다.`),
+            h('div', { class: 'bmr-actions' },
+                btn('한국어 복사·내려받기', () => this.exportBriefing('ko'), { ic: 'download', disabled: !!this.briefBusy }),
+                btn('영어 원문 복사·내려받기', () => this.exportBriefing('en'), { ic: 'download', disabled: !!this.briefBusy })),
+            this.briefBusy ? h('p', { class: 'bmr-note' }, '브리핑을 만드는 중입니다.') : null);
+        wrap.append(brief);
+        return wrap;
+    }
+
+    async exportBriefing(lang) {
+        this.briefBusy = true; this.render();
+        try {
+            const text = await this.app.briefing(lang);
+            let copied = true;
+            try { await copyText(text); } catch { copied = false; }
+            download(`bimangrok-briefing-${lang}-${new Date().toISOString().slice(0, 10)}.md`, text);
+            globalThis.toastr?.success?.(copied ? '복사했고 파일로도 내려받았습니다.' : '파일로 내려받았습니다(클립보드 복사는 막혔습니다).', '비망록');
+        } catch (e) { globalThis.toastr?.error?.(String(e?.message || e), '비망록'); }
+        finally { this.briefBusy = false; this.render(); }
+    }
+
+    /** 지난 이야기 본문 — 창과 채팅 위 카드가 같이 씁니다. 카드는 항상 한국어(번역이 있으면). */
+    recapBody(r, { inWindow = false } = {}) {
+        const ko = x => (x ? this.app.ko(x) ?? x : x);
+        const sc = r.scene;
+        const box = h('section', { class: 'bmr-card bmr-recap-body' }, h('h3', {}, '지난 이야기'));
+        if (sc) {
+            const rows = [['장소', ko(sc.location)], ['작중 시간', ko(sc.time)], ['함께 있음', sc.present.join(', ')], ['진행 중', ko(sc.ongoing)]].filter(([, v]) => v);
+            for (const [k, v] of rows) box.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, k), h('span', {}, v)));
+            for (const t of sc.transient) box.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, `지금 · ${t.who}`), h('span', {}, ko(t.what))));
+        }
+        for (const e of r.entries) box.append(h('div', { class: 'bmr-field' },
+            h('div', { class: 'bmr-entry-head' }, h('span', { class: 'bmr-range' }, `#${e.from.i}–#${e.to.i}`), h('strong', {}, ko(e.title))),
+            h('p', { class: 'bmr-summary' }, ko(e.summary))));
+        const missing = [sc?.location, sc?.ongoing, ...r.entries.flatMap(e => [e.title, e.summary])].filter(x => x && this.app.ko(x) === null).length;
+        box.append(h('p', { class: 'bmr-meta' }, `전체 기록 ${r.total}개 중 최근 ${r.entries.length}개${sc ? ` · #${sc.at}까지` : ''}${missing ? (this.app.translating() ? ' · 번역 중' : ' · 일부는 아직 영어') : ''}`));
+        if (!inWindow) box.append(h('div', { class: 'bmr-actions small' },
+            btn('회차 목록', () => { this.closeRecap(); this.open('story'); }, { ic: 'list' }),
+            missing && !this.app.translating() ? btn('번역하기', () => this.app.translateMissing(this.app.recapTexts(), { retry: true }), { ic: 'languages' }) : null,
+            btn('닫기', () => this.closeRecap(), { ic: 'x' })));
+        return box;
+    }
+
+    // 채팅을 열면 뜨는 작은 카드(창이 아닌 떠 있는 상자). 바깥을 눌러도 닫히지 않고 [닫기]로만 닫습니다.
+    showRecap() {
+        const r = this.app.recap();
+        if (!r || !document.body?.append) return;
+        this.closeRecap();
+        this.recapEl = h('div', { class: 'bmr-recap', 'data-theme': this.app.settings().ui.theme, role: 'dialog', 'aria-label': '지난 이야기' });
+        document.body.append(this.recapEl);
+        this.refreshRecap();
+    }
+    refreshRecap() {
+        if (!this.recapEl) return;
+        const r = this.app.recap();
+        if (!r) { this.closeRecap(); return; }
+        this.recapEl.replaceChildren(this.recapBody(r));
+    }
+    closeRecap() { this.recapEl?.remove?.(); this.recapEl = null; }
 
     // ---------- 기록 ----------
     records() {
@@ -118,6 +230,7 @@ export class DiaryWindow {
         card.append(actions, h('p', { class: 'bmr-note' }, '[지금 기록]은 덜 찬 장까지 마지막 유저 메시지 앞까지 기록합니다. [밀린 기록 모두]는 다 찬 장만 차례로 기록합니다.'));
         wrap.append(card);
 
+        const bar = this.koBar(); if (bar) wrap.append(bar);
         const list = this.app.diary()?.entries || [];
         if (!list.length) wrap.append(h('p', { class: 'bmr-empty' }, '아직 기록이 없습니다.'));
         for (const e of [...list].reverse()) wrap.append(this.entryCard(e));
@@ -128,21 +241,23 @@ export class DiaryWindow {
         const card = h('article', { class: `bmr-card bmr-entry${e.stale ? ' stale' : ''}${e.empty ? ' empty' : ''}` });
         card.append(h('div', { class: 'bmr-entry-head' },
             h('span', { class: 'bmr-range' }, `#${e.from.i}–#${e.to.i}`),
-            h('strong', {}, e.title || ''),
+            h('strong', {}, this.t(e.title) || ''),
             e.stale ? h('span', { class: 'bmr-badge' }, icon('alert', 14), '원문이 바뀜') : null,
             e.edited ? h('span', { class: 'bmr-badge soft' }, '직접 고침') : null));
         if (this.editing === e.id) {
             // 기록 중 창이 다시 그려져도 고치던 글이 사라지지 않게 draft에 붙잡아 둡니다.
+            // 한국어 보기에서 고치면 한국어로 고치고, 저장할 때 그 항목만 영어로 다시 번역합니다.
+            const koEdit = this.koOn && this.app.ko(e.summary) !== null;
             const ta = h('textarea', { class: 'bmr-input bmr-edit', rows: '8', oninput: ev => { this.draft = ev.target.value; } });
-            ta.value = this.draft ?? e.summary;
-            card.append(ta, h('div', { class: 'bmr-actions' },
-                btn('저장', () => { this.app.editEntry(e.id, ta.value); this.editing = null; this.draft = null; this.render(); }, { ic: 'check', cls: 'primary' }),
+            ta.value = this.draft ?? (koEdit ? this.app.ko(e.summary) : e.summary);
+            card.append(ta, koEdit ? h('p', { class: 'bmr-note' }, '한국어로 고치는 중입니다. 저장하면 이 기록만 영어로 다시 번역해 바꿉니다(기록은 영어로 보관).') : null, h('div', { class: 'bmr-actions' },
+                btn('저장', () => { if (koEdit) { if (ta.value.trim() !== this.app.ko(e.summary)) this.app.editKo({ type: 'entry', id: e.id }, ta.value); } else this.app.editEntry(e.id, ta.value); this.editing = null; this.draft = null; this.render(); }, { ic: 'check', cls: 'primary' }),
                 btn('취소', () => { this.editing = null; this.draft = null; this.render(); })));
         } else if (!e.empty) {
-            card.append(h('p', { class: 'bmr-summary' }, e.summary));
+            card.append(h('p', { class: 'bmr-note bmr-logline' }, this.t(logline(e))), h('p', { class: 'bmr-summary' }, this.t(e.summary)));
             if (e.quotes?.length) card.append(h('ul', { class: 'bmr-quotes' }, ...e.quotes.map(q => h('li', {}, q))));
             const st = e.state || {};
-            const sc = [st.location, st.time, (st.present || []).join(', '), st.ongoing].filter(Boolean).join(' · ');
+            const sc = [this.t(st.location), this.t(st.time), (st.present || []).join(', '), this.t(st.ongoing)].filter(Boolean).join(' · ');
             if (sc) card.append(h('p', { class: 'bmr-scene' }, sc));
         }
         card.append(h('div', { class: 'bmr-meta' }, `${fmt(e.tokens)}토큰 · ${e.empty ? '내용 없음' : profileName(this.app.ctx(), e.profile)} · ${when(e.at)}`));
@@ -162,14 +277,15 @@ export class DiaryWindow {
         if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '불러오는 중입니다.');
         const B = this.app.bonds(), s = this.app.settings();
         const wrap = h('div', { class: 'bmr-stack' });
+        const bar = this.koBar(); if (bar) wrap.append(bar);
         if (!s.bonds.enabled) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, '인연록이 꺼져 있습니다. 설정 탭에서 켜면 다음 기록부터 관계 변화를 함께 받습니다.'));
         const sc = B.scene;
         const scene = h('section', { class: 'bmr-card' }, h('h3', {}, '지금 장면'));
         if (!sc) scene.append(h('p', { class: 'bmr-note' }, '아직 기록이 없습니다.'));
         else {
-            const rows = [['장소', sc.location], ['작중 시간', sc.time], ['함께 있음', sc.present.join(', ')], ['진행 중', sc.ongoing]].filter(([, v]) => v);
+            const rows = [['장소', this.t(sc.location)], ['작중 시간', this.t(sc.time)], ['함께 있음', sc.present.join(', ')], ['진행 중', this.t(sc.ongoing)]].filter(([, v]) => v);
             for (const [k, v] of rows) scene.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, k), h('span', {}, v)));
-            for (const t of sc.transient) scene.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, `지금 · ${t.who}`), h('span', {}, t.what)));
+            for (const t of sc.transient) scene.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, `지금 · ${t.who}`), h('span', {}, this.t(t.what))));
             scene.append(h('p', { class: 'bmr-meta' }, `#${sc.at}까지의 기록 기준 · 「지금」 줄은 장면이 바뀌면 사라집니다`));
         }
         scene.append(h('p', { class: 'bmr-note' }, `인연록을 넣을 상대: ${B.present.join(', ') || '없음'}${sc?.present?.length ? '' : ' (기록에 함께 있는 인물이 없어 카드 인물로 대신함)'}`));
@@ -182,8 +298,8 @@ export class DiaryWindow {
         if (B.ties.length) {
             const ties = h('section', { class: 'bmr-card' }, h('h3', {}, '관계선'), h('p', { class: 'bmr-note' }, '유저가 아닌 인물끼리의 감정입니다. 둘 다 장면에 있을 때만 넣습니다.'));
             for (const t of B.ties) ties.append(h('div', { class: 'bmr-field' },
-                h('div', { class: 'bmr-row' }, h('strong', {}, `${t.from} → ${t.to}`), h('span', {}, t.feeling)),
-                t.note ? h('p', { class: 'bmr-note' }, t.note) : null,
+                h('div', { class: 'bmr-row' }, h('strong', {}, `${t.from} → ${t.to}`), h('span', {}, this.t(t.feeling))),
+                t.note ? h('p', { class: 'bmr-note' }, this.t(t.note)) : null,
                 h('p', { class: 'bmr-meta' }, `${t.at}${t.history.length ? ` · 이전: ${t.history.map(x => x.feeling).join(' → ')}` : ''}`),
                 h('div', { class: 'bmr-actions small' }, btn('숨기기', () => this.app.hideTie(t.from, t.to), { ic: 'eyeOff' }))));
             wrap.append(ties);
@@ -196,8 +312,8 @@ export class DiaryWindow {
     bondCard(b, B, others) {
         const inScene = B.present.includes(b.name);
         const card = h('section', { class: `bmr-card${inScene ? ' bmr-here' : ''}` },
-            h('div', { class: 'bmr-entry-head' }, h('strong', {}, b.name), inScene ? h('span', { class: 'bmr-badge soft' }, '장면에 있음') : null, b.stage ? h('span', { class: 'bmr-badge' }, b.stage) : null));
-        if (b.stageHistory.length) card.append(h('p', { class: 'bmr-note' }, b.stageHistory.map(x => `${x.stage}${x.why ? ` — ${x.why}` : ''} (${x.at})`).join(' → ')));
+            h('div', { class: 'bmr-entry-head' }, h('strong', {}, b.name), inScene ? h('span', { class: 'bmr-badge soft' }, '장면에 있음') : null, b.stage ? h('span', { class: 'bmr-badge' }, this.t(b.stage)) : null));
+        if (b.stageHistory.length) card.append(h('p', { class: 'bmr-note' }, b.stageHistory.map(x => `${this.t(x.stage)}${x.why ? ` — ${this.t(x.why)}` : ''} (${x.at})`).join(' → ')));
         const addr = [b.callsUser && `${b.name} → ${B.userName || '유저'}: 「${b.callsUser}」`, b.userCalls && `${B.userName || '유저'} → ${b.name}: 「${b.userCalls}」`].filter(Boolean);
         if (addr.length) card.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '호칭'), h('span', {}, addr.join(' · '))));
         if (b.addressHistory.length > 2) card.append(h('p', { class: 'bmr-meta' }, `호칭 변화: ${b.addressHistory.map(x => `${x.prev || '—'} → ${x.form} (${x.at})`).join(' · ')}`));
@@ -219,15 +335,21 @@ export class DiaryWindow {
             for (const it of b.items.slice().reverse()) {
                 const key = `${it.id}`;
                 if (this.editingItem === key) {
-                    const ta = h('textarea', { class: 'bmr-input', rows: '3' }); ta.value = it.text;
+                    const koEdit = this.koOn && this.app.ko(it.text) !== null, koText = koEdit ? this.app.ko(it.text) : null;
+                    const ta = h('textarea', { class: 'bmr-input', rows: '3' }); ta.value = koEdit ? koText : it.text;
                     const kb = h('input', { class: 'bmr-input', value: (it.knownBy || []).join(', '), placeholder: '아는 사람(쉼표로). 비우면 둘 다 앎' });
-                    box.append(ta, kb, h('div', { class: 'bmr-actions small' },
-                        btn('저장', () => { this.editingItem = null; this.app.editItem(it.id, { text: ta.value.trim(), knownBy: kb.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean) }); }, { ic: 'check', cls: 'primary' }),
+                    box.append(ta, kb, koEdit ? h('p', { class: 'bmr-note' }, '한국어로 고치면 저장할 때 이 항목만 영어로 다시 번역합니다.') : null, h('div', { class: 'bmr-actions small' },
+                        btn('저장', () => {
+                            this.editingItem = null;
+                            const knownBy = kb.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+                            if (koEdit && ta.value.trim() !== koText) { this.app.editItem(it.id, { knownBy }).then(() => this.app.editKo({ type: 'item', id: it.id }, ta.value)); }
+                            else this.app.editItem(it.id, { text: koEdit ? it.text : ta.value.trim(), knownBy });
+                        }, { ic: 'check', cls: 'primary' }),
                         btn('취소', () => { this.editingItem = null; this.render(); })));
                     continue;
                 }
                 box.append(h('div', { class: 'bmr-item' },
-                    h('div', {}, h('span', { class: 'bmr-badge soft' }, FACT_LABEL[it.kind] || it.kind), ' ', it.text),
+                    h('div', {}, h('span', { class: 'bmr-badge soft' }, FACT_LABEL[it.kind] || it.kind), ' ', this.t(it.text)),
                     h('p', { class: 'bmr-meta' }, `${it.at}${it.knownBy?.length ? ` · 아는 사람: ${it.knownBy.join(', ')}` : ''}${it.edited ? ' · 직접 고침' : ''}`),
                     h('div', { class: 'bmr-actions small' },
                         btn('못박기', () => this.app.pinItem(b.name, it), { ic: 'pin' }),
@@ -237,7 +359,21 @@ export class DiaryWindow {
             card.append(box);
         }
         if (b.lines.length) card.append(h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, '기억할 대사'), h('ul', { class: 'bmr-quotes' }, ...b.lines.map(l => h('li', {}, l.text)))));
-        if (b.scenes.length) card.append(h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, `최근 장면 이력 ${b.scenes.length}개`), ...b.scenes.map(x => h('p', { class: 'bmr-note' }, `${x.at} · ${x.text}`))));
+        if (b.scenes.length) card.append(h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, `최근 장면 이력 ${b.scenes.length}개`), ...b.scenes.map(x => h('p', { class: 'bmr-note' }, `${x.at} · ${this.t(x.text)}`))));
+
+        // 상대 시점 일기(읽기 전용, 주입 안 함)
+        const j = this.app.journal(b.name), busy = this.app.journalBusy.has(b.name);
+        const jr = h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, `${b.name}의 일기`));
+        if (j) {
+            const open = this.openJournal === b.name;
+            jr.append(h('p', { class: 'bmr-meta' }, `#${j.upTo}까지 · ${when(j.at)}${b.last > j.upTo ? ' · 그 뒤 기록이 더 있음' : ''}`),
+                open ? h('div', { class: 'bmr-journal' }, j.text) : null);
+            jr.append(h('div', { class: 'bmr-actions small' },
+                btn(open ? '접기' : '펼치기', () => { this.openJournal = open ? null : b.name; this.render(); }, { ic: 'feather' }),
+                btn(busy ? '쓰는 중…' : '다시 쓰기', () => this.app.writeJournal(b.name), { ic: 'refresh', disabled: busy })));
+        } else jr.append(h('div', { class: 'bmr-actions small' }, btn(busy ? '쓰는 중…' : '일기 쓰기', () => { this.openJournal = b.name; this.app.writeJournal(b.name); }, { ic: 'feather', disabled: busy })),
+            h('p', { class: 'bmr-note' }, `${b.name}이(가) 아는 것만으로, ${b.name}의 목소리로 한국어 일기를 씁니다. 읽기 전용이라 이야기에는 넣지 않습니다.`));
+        card.append(jr);
 
         const merge = h('select', { class: 'bmr-input' }, h('option', { value: '' }, '같은 인물과 합치기…'), ...others.filter(n => n !== b.name).map(n => h('option', { value: n }, `${n}(으)로 합치기`)));
         card.append(h('div', { class: 'bmr-actions small' }, merge, btn('합치기', () => { if (merge.value) this.app.mergeBond(b.name, merge.value); }, { ic: 'users' })),
@@ -528,6 +664,13 @@ export class DiaryWindow {
                     '관계별로 최근 친밀한 장면의 행위·자세를 이만큼 넣어 같은 것을 되풀이하지 않게 합니다. 0이면 넣지 않습니다.'),
                 field('② 최대 토큰', numInput(s.bonds.budget, v => { s.bonds.budget = Number(v) || 3000; }, { min: 300, max: 30000, step: 100 }),
                     '넘치면 항목 수를 줄이고, 그래도 넘치면 장면 이력과 대사를 줄입니다. 못박기는 항상 넣습니다.')),
+            section('다시 열기',
+                check(s.read.recapOnOpen, '채팅을 열면 지난 이야기 카드 띄우기', v => { s.read.recapOnOpen = v; }),
+                field('카드에 넣을 최근 기록 수', numInput(s.read.recapEntries, v => { s.read.recapEntries = Number(v) || 3; }, { min: 1, max: 10 })),
+                check(s.read.autoTranslate, '번역 안 된 글은 서기 연결로 바로 번역 (한국어 보기·지난 이야기 카드)', v => { s.read.autoTranslate = v; }),
+                h('p', { class: 'bmr-note' }, '번역은 한 번 하면 기억 파일에 저장해 두고, 영어 기록이 바뀐 항목만 다시 번역합니다. 끄면 [번역하기]를 누를 때만 번역합니다. 번역과 일기는 주입과 상관없어 캐시를 깨지 않습니다.'),
+                field('전략 브리핑의 최근 기록 수', numInput(s.read.briefRecent, v => { s.read.briefRecent = Number(v) || 8; }, { min: 1, max: 100 })),
+                field('상대 시점 일기에 넘길 최근 기록 수', numInput(s.read.journalEntries, v => { s.read.journalEntries = Number(v) || 12; }, { min: 1, max: 40 }))),
             section('주입',
                 check(s.inject.scene, '③ 마지막 장면 상태 넣기 (장소·시간·함께 있는 인물·일시 상태)', v => { s.inject.scene = v; }),
                 field('③ 깊이', numInput(s.inject.sceneDepth, v => { s.inject.sceneDepth = Number(v) || 0; }, { min: 0, max: 50 }), '기록이 확정될 때만 바뀌는 작은 블록입니다.'),

@@ -16,7 +16,7 @@ function toBase64(str) {
 }
 
 export function emptyDiary(id, chatId) {
-    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds() };
+    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds(), ko: {}, journals: {} };
 }
 
 export async function readFile(ctx, id) {
@@ -28,6 +28,8 @@ export async function readFile(ctx, id) {
     data.status ||= { accepts: [], manual: [] };
     data.names ||= { list: [], pending: [], ignored: [] };
     data.bonds = { ...emptyBonds(), ...(data.bonds || {}) };
+    data.ko ||= {};
+    data.journals ||= {};
     return data;
 }
 

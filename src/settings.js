@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -47,7 +47,14 @@ export const DEFAULTS = Object.freeze({
         sceneDepth: 2,
         headerLang: 'auto',     // auto | ko | ja | zh | en
     },
-    ui: { theme: 'paper' },
+    read: {
+        recapOnOpen: true,      // A. 채팅을 열면 지난 이야기 카드
+        recapEntries: 3,        // 카드에 넣을 최근 기록 수
+        autoTranslate: true,    // 한국어 보기·카드에서 번역 안 된 글을 서기 연결로 바로 번역
+        briefRecent: 8,         // 전략 브리핑에 넣을 최근 기록 수
+        journalEntries: 12,     // 상대 시점 일기에 넘길 최근 기록 수
+    },
+    ui: { theme: 'paper', ko: false },
 });
 
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -81,7 +88,11 @@ export function normalize(raw) {
             scene: I.scene !== false, sceneDepth: num(I.sceneDepth, 0, 50, 2),
             headerLang: ['auto', 'ko', 'ja', 'zh', 'en'].includes(I.headerLang) ? I.headerLang : 'auto',
         },
-        ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper' },
+        read: {
+            recapOnOpen: r.read?.recapOnOpen !== false, recapEntries: num(r.read?.recapEntries, 1, 10, 3), autoTranslate: r.read?.autoTranslate !== false,
+            briefRecent: num(r.read?.briefRecent, 1, 100, 8), journalEntries: num(r.read?.journalEntries, 1, 40, 12),
+        },
+        ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper', ko: r.ui?.ko === true },
     };
 }
 
