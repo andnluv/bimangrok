@@ -516,6 +516,19 @@ console.log('[v0.3 인연록 — 순수 함수]');
     ok(Bd.presentNames({ present: ['청하'] }, x => x, '청하', ['Kai']).join() === 'Kai', '장면에 유저뿐이면 카드 인물로 대신');
 }
 
+console.log('[v0.3 OOC 형식]');
+{
+    const St = await import(R + '/src/status.js');
+    const rule = { blocks: [{ fields: [{ key: 'HP' }, { key: '시간' }] }] };
+    const pc = t => JSON.stringify(St.parseCorrections(t, rule));
+    ok(pc('[ooc: HP=80]') === '{"HP":"80"}' && pc('(OOC：HP=80)') === '{"HP":"80"}', '괄호형');
+    ok(pc('ooc: HP=80, 시간=3일차 밤\n본문') === '{"HP":"80","시간":"3일차 밤"}', '줄 맨 앞 ooc:');
+    ok(pc('[OOC: HP=70') === '{"HP":"70"}', '닫지 않은 괄호도 줄 끝까지');
+    ok(pc('그는 ooc: HP=1 이라고 말했다') === '{}', '본문 중간 ooc:는 안 읽음');
+    ok(pc('본문\n  OOC: HP=60') === '{"HP":"60"}', '여러 줄 중 맨 앞 ooc 줄');
+    ok(St.stripOOC('[ooc: HP=80] 본문\nooc: 시간=밤\n끝').replace(/\s+/g, ' ').trim() === '본문 끝', '서기용 글에서 OOC 제거');
+}
+
 console.log('[v0.3 인연록 — 통합]');
 {
     const env = makeEnv();

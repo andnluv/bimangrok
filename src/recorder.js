@@ -5,6 +5,7 @@
 // - 비망록이 숨긴 메시지도 이야기의 일부로 보고 기록·지문 계산에 넣습니다.
 import { cleanText, hash, parseRules } from './clean.js';
 import { writeRecord } from './scribe.js';
+import { stripOOC } from './status.js';
 
 export const HIDE_FLAG = 'bimangrok_hidden';
 
@@ -62,7 +63,8 @@ export class Recorder {
         if (m?.is_user && this.getSettings().record.useOriginalInput && ti?.original && ti.sent === darakHash(raw)) raw = String(ti.original);
         const extra = this.getExtraStrip?.() || [];
         const set = this.getSettings().record;
-        return cleanText(raw, { stripCodeBlocks: set.stripCodeBlocks, rules: [...rules, ...extra] });
+        // 괄호형 [ooc: …]·(OOC: …)와 줄 맨 앞 ooc: 줄은 서기에게 보내지 않습니다(지문 계산에는 영향 없음).
+        return cleanText(stripOOC(raw), { stripCodeBlocks: set.stripCodeBlocks, rules: [...rules, ...extra] });
     }
 
     async tokens(text) {

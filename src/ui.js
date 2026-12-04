@@ -306,7 +306,7 @@ export class DiaryWindow {
                 vals.append(row);
             }
         }
-        vals.append(h('p', { class: 'bmr-note' }, '채팅에서도 고칠 수 있습니다. 유저 메시지에 <OOC: HP=80, 시간=3일차 밤>처럼 쓰면 그 시점부터 확정값이 바뀝니다(칸 이름은 규칙의 key나 aliases). 다락방 입력 번역을 써도 번역 전 원문을 함께 봅니다.'));
+        vals.append(h('p', { class: 'bmr-note' }, '채팅에서도 고칠 수 있습니다. 유저 메시지에 <OOC: HP=80, 시간=3일차 밤>·[ooc: …]·(OOC: …)처럼 쓰거나, 줄 맨 앞에 ooc: HP=80처럼 쓰면 그 시점부터 확정값이 바뀝니다(칸 이름은 규칙의 key나 aliases). 다락방 입력 번역을 써도 번역 전 원문을 함께 봅니다.'));
         wrap.append(vals);
         return wrap;
     }
