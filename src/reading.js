@@ -1,6 +1,7 @@
 // A. 다시 열기 — 지난 이야기 카드, 회차 목록, 한국어 보기, 전략 브리핑, 상대 시점 일기.
 // 여기 있는 것은 모두 읽기용입니다. 주입에는 쓰지 않으므로 프롬프트 캐시와 상관없습니다.
 import { hash } from './clean.js';
+import { stripThinking } from './scribe.js';
 import { FACT_LABEL } from './bonds.js';
 import { THREAD_LABEL } from './plot.js';
 
@@ -74,7 +75,7 @@ Return only a JSON array of strings, the same length and order as the input arra
 };
 export const buildTranslate = texts => `Translate each item.\n${JSON.stringify(texts)}`;
 export function parseTranslate(text, n) {
-    let s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    let s = stripThinking(text).replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
     const a = s.indexOf('['), b = s.lastIndexOf(']');
     if (a < 0 || b <= a) return null;
     try {
@@ -186,6 +187,6 @@ export function buildJournal({ bond, userName, entries, resolve = x => x, n = 12
 }
 
 export function parseJournal(text) {
-    const s = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^```\w*\s*|```\s*$/g, '').trim();
+    const s = stripThinking(text).replace(/^```\w*\s*|```\s*$/g, '').trim();
     return s.length >= 80 ? s.slice(0, 6000) : null;
 }

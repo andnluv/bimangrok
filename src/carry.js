@@ -24,7 +24,7 @@ const uid = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).sli
 export function makeCarry({ chatId, card, story, built, plot, names, scene, itemsPerBond = 12 }) {
     return {
         v: 1, from: chatId, card, at: Date.now(),
-        story: str(story, 60000),
+        story: typeof story === 'string' ? story.trim().slice(-60000) : '', // 넘치면 오래된 앞쪽을 자름
         scene: scene ? { location: scene.location || '', time: scene.time || '', present: scene.present || [] } : null,
         bonds: (built?.bonds || []).map(b => ({
             name: b.name, stage: b.stage || '', callsUser: b.callsUser || '', userCalls: b.userCalls || '',
@@ -77,7 +77,7 @@ export function personaText(p, name) {
 export const CHANGE_KIND = { record: '서기 기록', import: '가져오기', carry: '인계', layer: '막·권' };
 export const ITEM_LABEL = { entry: '장', stage: '관계 단계', address: '호칭', fact: '인연 항목', tie: '관계선', thread: '약속·복선', resolved: '풀림', divergence: '달라진 점', names: '이름 제안', act: '막', volume: '권', world: '세계 사실', pin: '못박기' };
 /** 되돌릴 수 있는 항목 종류 */
-export const REVERTIBLE = new Set(['entry', 'fact', 'thread', 'resolved', 'divergence', 'act', 'volume']);
+export const REVERTIBLE = new Set(['entry', 'fact', 'thread', 'resolved', 'divergence', 'act', 'volume', 'world', 'pin']);
 
 /** 서기 기록 하나가 바꾼 것 */
 export function recordChanges(entry, resolveName = x => x) {

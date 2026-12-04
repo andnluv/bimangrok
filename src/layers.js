@@ -3,6 +3,7 @@
 // 권: 막 몇 개를 묶습니다.
 // 막·권은 diary.acts / diary.volumes에 따로 저장하고, 묶은 장(막)의 지문(src)이 바뀌면 낡음으로 보고 다시 만듭니다.
 import { hash } from './clean.js';
+import { stripThinking } from './scribe.js';
 
 const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const live = e => e && !e.empty && !e.stale;
@@ -29,14 +30,22 @@ export function canBreakAfter(e, next) {
 export function planActs(entries, acts, { actMin = 3, actMax = 8 } = {}) {
     const used = new Set((acts || []).filter(a => !a.stale).flatMap(a => a.entryIds));
     const list = entries.filter(live).sort((a, b) => a.from.i - b.from.i);
-    // 이미 막에 든 마지막 장 뒤부터
-    let start = 0;
-    for (let k = list.length - 1; k >= 0; k--) if (used.has(list[k].id)) { start = k + 1; break; }
     const out = [];
     let cur = [];
-    for (let k = start; k < list.length - 1; k++) {
-        if (used.has(list[k].id)) { cur = []; continue; }
+    // 앞뒤가 막으로 막힌 빈틈(중간 장을 다시 기록해 막이 지워진 곳 등)은 경계가 정해져 있으므로 바로 묶습니다.
+    // 두 장 이상이면 막으로, 한 장뿐이면 장 그대로 둡니다. 길면 actMax 안에서 고르게 나눕니다.
+    const closeGap = () => {
+        if (cur.length >= 2) {
+            const n = Math.ceil(cur.length / actMax), size = Math.ceil(cur.length / n);
+            for (let k = 0; k < cur.length; k += size) { const part = cur.slice(k, k + size); if (part.length >= 2) out.push(part); }
+        }
+        cur = [];
+    };
+    for (let k = 0; k < list.length; k++) {
+        if (used.has(list[k].id)) { closeGap(); continue; }
+        if (k === list.length - 1) break; // 마지막 막은 뒤에 장이 하나 더 있어야 닫습니다(경계 확정)
         cur.push(list[k]);
+        if (used.has(list[k + 1].id)) continue; // 다음이 막이면 빈틈으로 처리
         const brk = cur.length >= actMin && canBreakAfter(list[k], list[k + 1]);
         if (brk || cur.length >= actMax) { out.push(cur); cur = []; }
     }
@@ -100,7 +109,7 @@ export function buildLayerPrompt({ kind, items, previous }) {
 }
 
 export function parseLayer(text) {
-    let s = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    let s = stripThinking(text).replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a < 0 || b <= a) return null;
     let o;

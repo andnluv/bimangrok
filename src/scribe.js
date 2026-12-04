@@ -49,7 +49,7 @@ export class ScribeError extends Error {
 
 /** 모델 응답에서 JSON 하나를 꺼냅니다. */
 export function parseRecord(text) {
-    let s = String(text || '').trim();
+    let s = stripThinking(text);
     s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a < 0 || b <= a) return null;
@@ -98,8 +98,18 @@ async function callProfile(ctx, profileId, system, user, L, signal) {
     return typeof res === 'string' ? res : String(res?.content ?? '');
 }
 
-async function callCurrent(ctx, system, user, L) {
-    return String(await ctx.generateRaw({ prompt: user, systemPrompt: system, responseLength: L.maxTokens }) ?? '');
+async function callCurrent(ctx, system, user, L, signal) {
+    // generateRaw는 중지 신호를 받지 않습니다. 중지하면 응답을 기다리지 않고 바로 끝냅니다(응답은 버림).
+    const call = Promise.resolve(ctx.generateRaw({ prompt: user, systemPrompt: system, responseLength: L.maxTokens })).then(r => String(r ?? ''));
+    call.catch(() => {}); // 중지 뒤에 늦게 실패해도 처리되지 않은 거부로 남지 않게
+    if (!signal) return call;
+    if (signal.aborted) throw new ScribeError('중지했습니다', 'aborted');
+    return Promise.race([call, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new ScribeError('중지했습니다', 'aborted')), { once: true }))]);
+}
+
+/** 추론 모델이 붙이는 생각 블록을 걷어냅니다(그 안의 { [ 때문에 JSON을 잘못 찾지 않게). */
+export function stripThinking(text) {
+    return String(text || '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/^[\s\S]*?<\/(think|thinking|reasoning)>/i, '').trim();
 }
 
 export function profileName(ctx, id) {
@@ -125,9 +135,9 @@ export async function askScribe(ctx, settings, { system, user, maxTokens, parse,
     for (const pid of tries) {
         let text;
         try {
-            text = pid ? await callProfile(ctx, pid, system, user, L, signal) : await callCurrent(ctx, system, user, L);
+            text = pid ? await callProfile(ctx, pid, system, user, L, signal) : await callCurrent(ctx, system, user, L, signal);
         } catch (e) {
-            if (signal?.aborted) throw new ScribeError('중지했습니다', 'aborted');
+            if (signal?.aborted || e?.kind === 'aborted') throw new ScribeError('중지했습니다', 'aborted');
             last = new ScribeError(`${what} 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
             continue;
         }

@@ -67,8 +67,10 @@ export async function openDiary(ctx, resolveMoved) {
     }
     let diary = await readFile(ctx, tag.id);
     if (!diary) diary = emptyDiary(tag.id, chatId);
-    if (tag.chat && tag.chat !== chatId) {
-        const choice = await resolveMoved(tag.chat, chatId);
+    // 메타데이터가 지금 채팅을 가리켜도 파일 주인이 다른 채팅이면(분기에서 '옮기기'를 고른 원래 채팅 등) 같은 파일을 함께 쓰게 되므로 다시 묻습니다.
+    const owner = tag.chat && tag.chat !== chatId ? tag.chat : diary.chat && diary.chat !== chatId ? diary.chat : null;
+    if (owner) {
+        const choice = await resolveMoved(owner, chatId);
         if (choice === 'copy') {
             const id = newId();
             diary = { ...structuredClone(diary), id, chat: chatId, createdAt: Date.now(), copiedFrom: tag.id };

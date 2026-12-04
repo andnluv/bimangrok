@@ -1037,6 +1037,117 @@ console.log('[v0.6 통합 — 가져오기·변경 기록·되돌리기]');
     globalThis.document = realDoc;
 }
 
+console.log('[v0.6.1 점검 수정 — 순수 함수]');
+{
+    const { planActs, makeAct, resolveLayers } = await import(R + '/src/layers.js');
+    const mk = n => Array.from({ length: n }, (_, k) => ({ id: 'e' + k, from: { i: k * 10 }, to: { i: k * 10 + 9 }, title: 't' + k, summary: 's' + k, state: { continues: k % 3 !== 2 } }));
+    const d = { entries: mk(12), acts: [], volumes: [] };
+    for (const g of planActs(d.entries, d.acts, { actMin: 3, actMax: 8 })) d.acts.push(makeAct(g, { title: 'A', summary: 'x' }));
+    const before = d.acts.length;
+    d.entries[4] = { ...d.entries[4], id: 'e4b', summary: 'new' };
+    ok(resolveLayers(d) === 1, '다시 기록한 장의 막이 지워짐');
+    const re = planActs(d.entries, d.acts, { actMin: 3, actMax: 8 });
+    ok(re.length === 1 && re[0].map(e => e.id).join(',') === 'e3,e4b,e5', '지워진 막 자리를 다시 묶음', JSON.stringify(re.map(g => g.map(e => e.id))));
+    for (const g of re) d.acts.push(makeAct(g, { title: 'A', summary: 'x' }));
+    ok(d.acts.length === before && planActs(d.entries, d.acts, { actMin: 3, actMax: 8 }).length === 0, '다시 묶은 뒤 중복 없음');
+    // 한 장짜리 빈틈은 장 그대로
+    const d2 = { entries: mk(9), acts: [], volumes: [] };
+    d2.acts.push(makeAct(d2.entries.slice(0, 3), { title: 'A', summary: 'x' }), makeAct(d2.entries.slice(4, 7), { title: 'B', summary: 'y' }));
+    ok(!planActs(d2.entries, d2.acts, { actMin: 3, actMax: 8 }).some(g => g.some(e => e.id === 'e3')), '한 장짜리 빈틈은 막으로 묶지 않음');
+    // 긴 빈틈은 actMax 안에서 나눔
+    const d3 = { entries: mk(14), acts: [], volumes: [] };
+    d3.acts.push(makeAct(d3.entries.slice(12, 14), { title: 'Z', summary: 'z' }));
+    const g3 = planActs(d3.entries, d3.acts, { actMin: 3, actMax: 4 });
+    ok(g3.every(g => g.length <= 4) && g3.flat().length === 12, '긴 빈틈 나눔', JSON.stringify(g3.map(g => g.length)));
+
+    const { buildPlot, plotForScribe, emptyPlot, addPlot } = await import(R + '/src/plot.js');
+    const ov = emptyPlot();
+    const imp = addPlot(ov, { type: 'thread', kind: 'promise', text: 'Meet at dawn', at: 0, src: 'import' });
+    const mine = addPlot(ov, { type: 'thread', kind: 'goal', text: 'My own note', at: 0 });
+    const es = [{ id: 'x1', from: { i: 0 }, to: { i: 5 }, plot: { opened: [], resolved: [], diverged: [] } }];
+    let P = buildPlot({ entries: es, overlay: ov });
+    const fs = plotForScribe(P);
+    ok(fs.includes(imp.id) && !fs.includes(mine.id), '가져온 약속은 서기에게 보이고 직접 추가한 것은 안 보임', fs);
+    es.push({ id: 'x2', from: { i: 6 }, to: { i: 9 }, plot: { opened: [], resolved: [imp.id], diverged: [] } });
+    P = buildPlot({ entries: es, overlay: ov });
+    ok(P.threads.find(t => t.id === imp.id)?.status === 'resolved' && P.threads.find(t => t.id === imp.id)?.resolvedAt === 9, '서기가 가져온 약속을 풀 수 있음');
+    ok(P.threads.find(t => t.id === mine.id)?.age === 0 && P.threads.find(t => t.id === imp.id)?.age === 2, '가져온 약속은 오래된 것으로 셈');
+
+    const { parseTranslate, parseJournal } = await import(R + '/src/reading.js');
+    ok(parseRecord('<think>{"title": [broken</think>\n{"title":"T","summary":"S"}')?.title === 'T', '생각 블록 뒤 JSON(기록)');
+    ok(parseTranslate('<think>["x"] hmm [</think>["가","나"]', 2)?.[1] === '나', '생각 블록 뒤 JSON(번역)');
+    ok(parseRecord('let me think { about it</think>{"title":"T2","summary":"S"}')?.title === 'T2', '여는 태그 없이 닫는 태그만 있는 생각');
+
+    const { makeCarry: mc, REVERTIBLE } = await import(R + '/src/carry.js');
+    const long = 'OLD '.repeat(10000) + 'NEWEST';
+    ok(mc({ story: long }).story.endsWith('NEWEST') && mc({ story: long }).story.length <= 60000, '인계 줄거리가 넘치면 오래된 앞쪽을 자름');
+    ok(REVERTIBLE.has('world') && REVERTIBLE.has('pin'), '세계 사실·못박기 되돌리기 버튼');
+}
+
+console.log('[v0.6.1 점검 수정 — 통합]');
+{
+    // 설정을 바꿔도 낡음이 되지 않음
+    const env = makeEnv({ n: 30 }); const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    const app = globalThis.__bimangrok;
+    await env.emit('ms'); await waitIdle();
+    const n0 = env.diary().entries.length;
+    S.record.extraRegex = '/Kai/g'; S.record.stripCodeBlocks = false;
+    await env.emit('me'); await sleep(50);
+    ok(n0 > 0 && app.status().stale === 0, '정리 설정을 바꿔도 기록이 낡지 않음', `${app.status().stale}/${n0}`);
+    env.chat[3].mes += ' 바뀜'; await env.emit('me'); await sleep(50);
+    ok(app.status().stale === 1, '원문을 고치면 여전히 낡음');
+
+    // 저장 순서: 늦게 도착한 앞선 저장이 새 내용을 덮지 않음
+    const base = globalThis.fetch;
+    globalThis.fetch = async (url, opt) => {
+        if (url === '/api/files/upload' && opt.body && Buffer.from(JSON.parse(opt.body).data, 'base64').toString('utf8').includes('"summary":"FIRST"')) await sleep(200);
+        return base(url, opt);
+    };
+    const id = app.diary().entries.find(e => !e.stale).id;
+    await Promise.all([app.editEntry(id, 'FIRST'), app.editEntry(id, 'SECOND')]);
+    await sleep(50);
+    ok(env.diary().entries.find(e => e.id === id)?.summary === 'SECOND', '겹친 저장은 순서대로(마지막 내용이 남음)', env.diary().entries.find(e => e.id === id)?.summary);
+    globalThis.fetch = base;
+}
+{
+    // [중지] — 지금 쓰는 연결(generateRaw)
+    const env = makeEnv({ n: 60 }); const S = await boot(env, { record: { autoLimitBatches: 1 } });
+    S.scribe.profileId = '';
+    let raw = 0;
+    env.ctx.generateRaw = async ({ prompt }) => { raw++; await sleep(150); const m = prompt.match(/messages #(\d+) to #(\d+)/); return JSON.stringify({ title: 'r', summary: `raw ${m?.[1]}`, state: {} }); };
+    const app = globalThis.__bimangrok;
+    const run = app.runNow({ all: true });
+    await sleep(200); app.stop();
+    await run; await sleep(400);
+    const n = env.diary()?.entries.length || 0;
+    ok(raw <= 2 && n <= 1, '지금 연결로 기록 중에도 [중지]가 들음', `호출 ${raw}, 기록 ${n}`);
+}
+{
+    // 분기에서 '옮기기'를 고른 뒤 원래 채팅을 열면 다시 물음
+    const env = makeEnv({ n: 30 }); await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('ms'); await waitIdle();
+    const id0 = env.ctx.chatMetadata.bimangrok.id;
+    let asked = 0; const pop = env.ctx.callGenericPopup; env.ctx.callGenericPopup = async (...a) => { asked++; return pop(...a); };
+    env.chatId = 'chat-A-branch'; env.popup = 0; await env.emit('cc'); await sleep(100);
+    ok(env.diary().chat === 'chat-A-branch' && asked === 1, '분기에서 옮기기');
+    env.chatId = 'chat-A'; env.ctx.chatMetadata = { bimangrok: { id: id0, chat: 'chat-A' } }; env.popup = 1; await env.emit('cc'); await sleep(100);
+    ok(asked === 2 && env.ctx.chatMetadata.bimangrok.id !== id0, '원래 채팅을 열면 다시 물어 따로 복사', `${asked}`);
+}
+{
+    // 가져오기 계획을 세운 뒤 채팅이 바뀌면 적용하지 않음 / 인계 이어서 만들 때 예산
+    const env = makeEnv({ n: 40, chatId: 'chat-P' }); const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    const app = globalThis.__bimangrok;
+    const p = app.importPlan(JSON.stringify(memoriaFixture()));
+    env.chatId = 'chat-Q'; env.ctx.chatMetadata = {}; await env.emit('cc'); await sleep(80);
+    ok(!(await app.applyImport(p, {})) && !(env.diary()?.entries.length), '다른 채팅에 고른 가져오기는 거절');
+    const d = app.diary();
+    d.carry = { v: 1, from: 'chat-old', at: 1, story: Array.from({ length: 200 }, (_, k) => `### Old part ${k}\n${'old story text '.repeat(20)}`).join('\n\n'), bonds: [], ties: [], threads: [], divergences: [], world: [], names: [] };
+    S.handoff.budget = 1000;
+    await app.prepareCarry();
+    const st = S.carry['char:kai.png']?.story || '';
+    ok(st.length && Math.ceil(st.length / 4) <= 1000 && st.includes('Old part 199') && !st.includes('Old part 0\n'), '이어서 인계할 때 예산 안에서 최신 줄거리를 남김', `${st.length}`);
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);
