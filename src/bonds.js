@@ -40,7 +40,7 @@ export function parseBondParts(obj) {
  * @param {string} [p.userName]
  * @param {number} [p.sceneKeep] 관계별 최근 장면 이력 개수
  */
-export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, userName = '', sceneKeep = 3 }) {
+export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, userName = '', sceneKeep = 3, base = [], baseTies = [] }) {
     const map = new Map(), ties = new Map();
     const isUser = n => !!userName && norm(n) === norm(resolve(userName));
     const get = name => {
@@ -48,6 +48,20 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
         if (!b) { b = { name, stage: '', stageHistory: [], callsUser: '', userCalls: '', addressHistory: [], items: [], scenes: [], lines: [], last: -1 }; map.set(norm(name), b); }
         return b;
     };
+    // 인계받은 인연록이 밑바탕(이전 채팅). 새 기록이 그 위에 쌓입니다.
+    base.forEach((src, k) => {
+        const name = resolve(src.name);
+        if (!name || isUser(name)) return;
+        const b = get(name);
+        if (src.stage) { b.stage = src.stage; b.stageHistory.push({ stage: src.stage, why: '', at: '이전 채팅', from: '' }); }
+        b.callsUser = src.callsUser || b.callsUser; b.userCalls = src.userCalls || b.userCalls;
+        (src.items || []).forEach((x, j) => b.items.push({ id: `carry:${k}:${j}`, kind: x.kind, text: x.text, knownBy: (x.knownBy || []).map(resolve), at: '이전 채팅', i: -1 }));
+        for (const l of src.lines || []) b.lines.push({ text: l, at: '이전 채팅' });
+    });
+    for (const t of baseTies) {
+        const from = resolve(t.from), to = resolve(t.to);
+        if (from && to && norm(from) !== norm(to)) ties.set(`${norm(from)}>${norm(to)}`, { from, to, feeling: t.feeling, note: t.note, at: '이전 채팅', history: [] });
+    }
     const pool = entries.filter(e => !e.stale && !e.empty).sort((a, b) => a.from.i - b.from.i);
     for (const e of pool) {
         const at = `#${e.from.i}–#${e.to.i}`;

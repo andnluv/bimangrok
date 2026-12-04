@@ -14,6 +14,10 @@ import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForSc
 import { resolveLayers, planActs, planVolumes, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
 import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
+import { plan as importPlan } from './src/importer.js';
+import { makeCarry, carryStats, carryBase, carryText, personaOf, cleanPersona, personaText, personaKey, recordChanges, logChange } from './src/carry.js';
+import { storyUnits, unitBlock } from './src/layers.js';
+import { estimateTokens } from './src/recorder.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -36,6 +40,11 @@ function notify(type, msg, detail) {
 
 async function saveDiary(diary) {
     try { await writeFile(ctx(), diary); } catch (e) { notify('error', '기억 파일 저장 실패', e?.message || e); throw e; }
+    announce();
+}
+/** 다른 확장(그날의 사정 등)에 기억이 바뀌었다고 알립니다. 읽기는 globalThis.Bimangrok로. */
+function announce() {
+    try { globalThis.document?.dispatchEvent?.(new CustomEvent('bimangrok:updated', { detail: { chatId: state.chatId, rev: state.diary?.rev || 0 } })); } catch { /* 무시 */ }
 }
 
 const recorder = new Recorder({
@@ -43,13 +52,16 @@ const recorder = new Recorder({
     onChange: () => { if (ui.isOpen) ui.render(); }, notify,
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
     getRoster: () => ({
-        roster: state.diary ? rosterText(names()) : '', askNames: state.settings.names.propose,
+        roster: state.diary ? [personaRoster(), rosterText(names())].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose,
         userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(built()) : '',
         askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlot()) : '',
     }),
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
         const n = addProposals(diary.names, proposed, entry.id);
+        const items = recordChanges(entry, resolveName);
+        if (n) items.push({ type: 'names', ref: entry.id, text: `${n}개` });
+        logChange(diary, 'record', `#${entry.from.i}–#${entry.to.i} ${entry.title || ''}`, items);
         if (n) notify('info', `새 이름·표기 제안 ${n}개가 있습니다. 비망록 → 이름 탭에서 승인하세요.`);
     },
 });
@@ -57,14 +69,27 @@ const names = () => (state.diary.names ||= emptyNames());
 
 // ---------- B. 인연록 ----------
 const overlay = () => (state.diary.bonds ||= emptyBonds());
-const resolveName = n => { const s = String(n || '').trim(); if (!s || !state.diary) return s; return findByForm(names(), s)?.canon || s; };
+const resolveName = n => {
+    const s = String(n || '').trim();
+    if (!s || !state.diary) return s;
+    const me = ctx().name1 || '', p = personaOf(state.settings, me);
+    if (me && p?.forms?.some(f => f.normalize('NFKC').trim().toLowerCase() === s.normalize('NFKC').trim().toLowerCase())) return me;
+    return findByForm(names(), s)?.canon || s;
+};
+// ---------- 페르소나 공용 명부 ----------
+const persona = () => personaOf(state.settings, ctx().name1 || '');
+const personaHash = () => hash(JSON.stringify(persona() || null));
+function personaRoster() {
+    const me = ctx().name1 || '', p = persona();
+    return me && p?.forms?.length ? `${me} (also: ${p.forms.join(', ')}) — the user's character` : '';
+}
 let builtCache = null;
 const namesKey = () => hash(JSON.stringify(names().list));
 /** 기억 판 번호가 같으면 접은 결과를 다시 씁니다. */
 function built() {
-    const d = state.diary, key = `${d.id}|${d.rev || 0}|${d.entries.length}|${state.settings.bonds.sceneHistory}|${ctx().name1 || ''}|${namesKey()}`;
+    const d = state.diary, key = `${d.id}|${d.rev || 0}|${d.entries.length}|${state.settings.bonds.sceneHistory}|${ctx().name1 || ''}|${namesKey()}|${personaHash()}`;
     if (builtCache?.key === key) return builtCache.v;
-    const v = buildBonds({ entries: d.entries, overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory });
+    const v = buildBonds({ entries: d.entries, overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory, base: carryBase(d), baseTies: d.carry?.ties || [] });
     builtCache = { key, v };
     return v;
 }
@@ -94,7 +119,9 @@ async function updateLayers({ quiet = false } = {}) {
                 const prev = d.acts.filter(a => a.to.i < group[0].from.i).at(-1) || null;
                 const { value, profileId } = await askScribe(ctx(), state.settings, { system: LAYER_SYSTEM, user: buildLayerPrompt({ kind: 'act', items: group, previous: prev }), parse: parseLayer, what: '막 요약' });
                 if (state.diary !== d) return made;
-                d.acts.push(makeAct(group, value, profileId)); d.acts.sort((a, b) => a.from.i - b.from.i);
+                const act = makeAct(group, value, profileId);
+                d.acts.push(act); d.acts.sort((a, b) => a.from.i - b.from.i);
+                logChange(d, 'layer', `막 #${act.from.i}–#${act.to.i}`, [{ type: 'act', ref: act.id, text: act.title }]);
                 bump(d); made++;
                 await saveDiary(d).catch(() => {});
                 if (ui.isOpen) ui.render();
@@ -103,7 +130,9 @@ async function updateLayers({ quiet = false } = {}) {
                 const prev = d.volumes.filter(v => v.to.i < group[0].from.i).at(-1) || null;
                 const { value, profileId } = await askScribe(ctx(), state.settings, { system: LAYER_SYSTEM, user: buildLayerPrompt({ kind: 'volume', items: group, previous: prev }), parse: parseLayer, maxTokens: Math.max(state.settings.scribe.maxTokens, 2000), what: '권 요약' });
                 if (state.diary !== d) return made;
-                d.volumes.push(makeVolume(group, value, profileId)); d.volumes.sort((a, b) => a.from.i - b.from.i);
+                const vol = makeVolume(group, value, profileId);
+                d.volumes.push(vol); d.volumes.sort((a, b) => a.from.i - b.from.i);
+                logChange(d, 'layer', `권 #${vol.from.i}–#${vol.to.i}`, [{ type: 'volume', ref: vol.id, text: vol.title }]);
                 bump(d); made++;
                 await saveDiary(d).catch(() => {});
             }
@@ -426,7 +455,7 @@ async function onGenerationStarted(type, _opts, dryRun) {
 async function buildInjection(boundary, { peek = false } = {}) {
     const c = ctx(), s = state.settings, d = state.diary;
     const slow = !!readYeokrin(c).slowEvents;
-    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, s.layers, s.plot, slow, c.name1 || '', namesKey()]);
+    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, s.layers, s.plot, slow, c.name1 || '', namesKey(), personaHash()]);
     if (state.injCache?.key === key) return { ...state.injCache.r, cached: true };
     const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count, acts: d.acts || [], volumes: d.volumes || [] });
     // 약속·복선과 달라진 점은 ① 덩어리 끝에(기억 판이 바뀔 때만 바뀜). 숨긴 원문이 없어도 넣습니다.
@@ -436,7 +465,11 @@ async function buildInjection(boundary, { peek = false } = {}) {
     const sc = sceneState(d.entries);
     const scene = s.inject.scene ? sceneText(sc) : '';
     const bp = await bondsPlan(sc);
-    const r = { sp, bp, plot, plotTokens: plot ? await count(plot) : 0, lang, header, scene, rev: d.rev || 0, since: Date.now() };
+    // 인계받은 이전 채팅 줄거리와 페르소나 고정 외형은 ① 덩어리 맨 앞(바뀌는 일이 드묾)
+    const carry = s.inject.story ? carryText(d) : '';
+    const me = personaText(persona(), c.name1 || '');
+    const head = [carry, me].filter(Boolean).join('\n\n');
+    const r = { sp, bp, plot, plotTokens: plot ? await count(plot) : 0, head, headTokens: head ? await count(head) : 0, lang, header, scene, rev: d.rev || 0, since: Date.now() };
     if (!peek) state.injCache = { key, r };
     return { ...r, cached: false };
 }
@@ -458,11 +491,11 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
         const rerolling = (type === 'swipe' || type === 'regenerate') && full.length && !full.at(-1)?.is_user;
         const sb = statusBlock(statusTrack(rerolling ? full.length - 2 : full.length - 1), state.settings.status, currentRule());
         if (sb) c.setExtensionPrompt(KEYS.status, `${headerLine()}\n${sb}`, 1, state.settings.status.depth, false, 0);
-        if (!state.diary.entries.length) return;
+        if (!state.diary.entries.length && !state.diary.carry && !persona()) return;
         const r = await buildInjection(lastHidden(c.chat || []));
         // 숨긴 메시지는 이미 chat(프롬프트 사본)에 없으므로, 깊이 = 남은 메시지 수 → 남는 원문 바로 위
         // ① 장면 요약과 ② 인연록은 한 덩어리로(순서 고정, 기억 판이 바뀔 때만 바뀜)
-        const fixed = [r.sp.story, r.bp.text, r.plot].filter(Boolean).join('\n\n');
+        const fixed = [r.head, r.sp.story, r.bp.text, r.plot].filter(Boolean).join('\n\n');
         if (fixed) c.setExtensionPrompt(KEYS.story, `${r.header}\n${fixed}`, 1, chat.length, false, 0);
         if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
         // 찾은 기록 — 매 턴 바뀔 수 있어 고정 덩어리와 따로, 낮은 깊이에
@@ -583,7 +616,7 @@ const app = {
             status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth, bp: r.bp,
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c), cache,
-            plot: r.plot, plotTokens: r.plotTokens, recall: state.lastRecall, recallTokens: state.lastRecall?.text ? await count(state.lastRecall.text) : 0, recallDepth: state.settings.search.depth,
+            plot: r.plot, plotTokens: r.plotTokens, head: r.head, headTokens: r.headTokens, recall: state.lastRecall, recallTokens: state.lastRecall?.text ? await count(state.lastRecall.text) : 0, recallDepth: state.settings.search.depth,
         };
     },
 };
@@ -871,6 +904,210 @@ Object.assign(app, {
     },
     clearIndex: async () => { if (!state.diary) return; state.diary.vectors = {}; state.qCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); },
 });
+// ---------- v0.6 가져오기 · 인계 · 페르소나 · 변경 기록 ----------
+/** 가져오기·인계 직전 상태를 하나만 보관해 통째로 되돌릴 수 있게 합니다. */
+function snapshot(d, label) {
+    const { undo, changes, vectors, ...rest } = d;
+    d.undo = { at: Date.now(), label, data: JSON.stringify(rest) };
+}
+function lastUserIndex(chat) {
+    for (let i = chat.length - 1; i >= 0; i--) if (chat[i]?.is_user && !chat[i]?.is_system) return i;
+    return chat.length;
+}
+/** 한 장 분량(토큰)에 맞춰 Memoria 턴 몇 개를 한 장으로 묶을지 어림합니다. */
+function turnsPerEntry(chat) {
+    const story = chat.filter(m => m && !m.is_system).slice(-80);
+    if (!story.length) return 4;
+    const avg = story.reduce((a, m) => a + estimateTokens(m.mes), 0) / story.length * 2;
+    return Math.max(2, Math.min(12, Math.round(state.settings.record.batchTokens / Math.max(1, avg))));
+}
+Object.assign(app, {
+    /** 파일 글을 읽어 가져오기 계획만 세웁니다(저장 안 함). */
+    importPlan: text => {
+        let raw;
+        try { raw = JSON.parse(text); } catch { return { error: 'JSON 파일이 아닙니다.' }; }
+        const c = ctx(), chat = c.chat || [];
+        const p = importPlan(raw, { chatLength: chat.length, lastUser: lastUserIndex(chat), userName: c.name1 || '', turnsPerEntry: turnsPerEntry(chat) });
+        if (p.error) return p;
+        if (p.chatId && p.chatId !== state.chatId) p.warnings.unshift(`다른 채팅(${p.chatId})에서 내보낸 파일입니다. 메시지 번호가 이 채팅과 같아야 장이 맞습니다(같은 채팅의 복사본·분기면 괜찮음).`);
+        return p;
+    },
+    /** opts: { replace, names, threads, world, pins, persona } */
+    applyImport: async (p, opts = {}) => {
+        const d = state.diary, c = ctx(), chat = c.chat || [];
+        if (!d || recorder.running) return false;
+        if (d.entries.length && !opts.replace) { notify('warning', '이미 기록이 있습니다. [기존 기록 바꾸기]를 켜야 가져옵니다.'); return false; }
+        snapshot(d, p.source === 'memoria' ? 'Memoria 가져오기' : '코끼리 가져오기');
+        const items = [];
+        if (opts.replace) { d.entries = []; d.acts = []; d.volumes = []; d.vectors = {}; }
+        const idMap = new Map();
+        for (const e of p.entries) {
+            const { turns, ...rest } = e;
+            const entry = { ...rest, from: { i: e.from.i, date: chat[e.from.i]?.send_date ?? null }, to: { i: e.to.i, date: chat[e.to.i]?.send_date ?? null },
+                hash: recorder.rangeHash(chat, e.from.i, e.to.i), tokens: 0, profile: '', at: Date.now(), stale: false };
+            for (let i = e.from.i; i <= e.to.i; i++) if (isStory(chat[i])) entry.tokens += estimateTokens(chat[i].mes);
+            idMap.set(e.id, entry);
+            d.entries.push(entry);
+            items.push({ type: 'entry', ref: entry.id, text: `#${entry.from.i}–#${entry.to.i} ${entry.title}` });
+        }
+        d.entries.sort((a, b) => a.from.i - b.from.i);
+        for (const a of p.acts || []) {
+            const es = a.entryIds.map(id => idMap.get(id)).filter(Boolean);
+            if (es.length < 2) continue;
+            const act = makeAct(es, { title: a.title, logline: a.logline, summary: a.summary, quotes: a.quotes || [] }, '');
+            d.acts.push(act);
+            items.push({ type: 'act', ref: act.id, text: act.logline || act.title });
+        }
+        d.acts.sort((a, b) => a.from.i - b.from.i);
+        if (opts.names !== false) for (const n of p.names || []) {
+            const forms = [n.canon, ...Object.values(n.forms || {}), ...(n.variants || [])];
+            const hit = forms.map(f => findByForm(names(), f)).find(Boolean);
+            if (hit) { for (const f of forms) if (f && !findByForm(names(), f)) (hit.variants ||= []).push(f); }
+            else names().list.push(cleanEntry(n));
+        }
+        if (opts.world !== false) for (const w of p.world || []) { const x = addPlot(plotOverlay(), { type: 'world', text: w, at: 0, src: 'import' }); if (x) items.push({ type: 'world', ref: x.id, text: w }); }
+        for (const t of p.looseThreads || []) addPlot(plotOverlay(), { type: 'thread', kind: 'foreshadow', text: t, at: 0, src: 'import' });
+        if (opts.pins !== false) for (const pin of p.pins || []) { const x = addPin(overlay(), resolveName(pin.name), pin.text); if (x) { x.src = 'import'; items.push({ type: 'pin', ref: x.id, text: `${pin.name}: ${pin.text.slice(0, 80)}` }); } }
+        if (opts.persona !== false && p.persona && c.name1) {
+            const cur = persona();
+            if (!cur?.appearance && !cur?.forms?.length) { state.settings.personas[personaKey(c.name1)] = cleanPersona(p.persona, c.name1); c.saveSettingsDebounced(); }
+        }
+        if (opts.threads === false) {
+            for (const e of d.entries) if (e.imported) e.plot = { opened: [], resolved: [], diverged: [] };
+        } else {
+            for (const e of p.entries) (e.plot?.opened || []).forEach((t, j) => items.push({ type: 'thread', ref: `${e.id}:t${j}`, text: t.text }));
+        }
+        logChange(d, 'import', `${p.source === 'memoria' ? 'Memoria' : '코끼리'} 가져오기 · 장 ${p.entries.length}개`, items, { undoable: true });
+        bump(d); builtCache = null; plotCache = null; state.injCache = null;
+        await saveDiary(d).catch(() => {});
+        refreshPending(); reconcileSoon(true);
+        notify('success', `가져왔습니다: 장 ${p.entries.length}개, 막 ${(p.acts || []).length}개. 이어지는 부분은 평소처럼 서기가 기록합니다.`);
+        afterRecord().catch(() => {});
+        ui.render();
+        return true;
+    },
+    // 인계
+    carryInfo: () => {
+        const k = cardKey(), c = k ? state.settings.carry[k] : null;
+        return { key: k, card: cardName(), outgoing: c && c.from === state.chatId ? { ...carryStats(c), at: c.at } : null,
+            incoming: c && c.from !== state.chatId && state.diary && !state.diary.carry && !state.diary.carryDeclined?.includes(c.at) ? { ...carryStats(c), at: c.at, from: c.from } : null,
+            received: state.diary?.carry ? { ...carryStats(state.diary.carry), at: state.diary.carry.at, from: state.diary.carry.from } : null };
+    },
+    /** 이 채팅의 기억으로 인계 묶음을 만들어 카드별로 맡겨 둡니다. */
+    prepareCarry: async () => {
+        const d = state.diary, k = cardKey();
+        if (!d || !k) return;
+        const live = d.entries.filter(e => !e.stale && !e.empty);
+        const boundary = live.length ? Math.max(...live.map(e => e.to.i)) : -1;
+        const s = state.settings;
+        const sp = await storyPlan({ entries: d.entries, boundary, settings: { ...s, inject: { ...s.inject, story: true, storyBudget: s.handoff.budget } }, count, acts: d.acts || [], volumes: d.volumes || [] });
+        const story = [d.carry?.story, sp.units.map(unitBlock).join('\n\n')].filter(Boolean).join('\n\n');
+        const pack = makeCarry({ chatId: state.chatId, card: cardName(), story, built: built(), plot: builtPlot(), names: names().list, scene: sceneState(d.entries), itemsPerBond: s.bonds.itemsPerBond });
+        s.carry[k] = pack; ctx().saveSettingsDebounced();
+        notify('success', `인계 묶음을 만들었습니다. 같은 카드로 새 채팅을 열면 비망록 → 기록 탭에서 받을 수 있습니다.`);
+        ui.render();
+    },
+    acceptCarry: async () => {
+        const d = state.diary, k = cardKey(), pack = k ? state.settings.carry[k] : null;
+        if (!d || !pack) return;
+        snapshot(d, '인계 받기');
+        d.carry = structuredClone(pack);
+        const items = [];
+        for (const n of pack.names || []) if (!findByForm(names(), n.canon)) names().list.push(cleanEntry(n));
+        for (const t of pack.threads || []) { const x = addPlot(plotOverlay(), { type: 'thread', kind: t.kind, text: t.text, at: 0, src: 'carry' }); if (x) items.push({ type: 'thread', ref: x.id, text: t.text }); }
+        for (const t of pack.divergences || []) addPlot(plotOverlay(), { type: 'divergence', text: t, at: 0, src: 'carry' });
+        for (const t of pack.world || []) addPlot(plotOverlay(), { type: 'world', text: t, at: 0, src: 'carry' });
+        for (const b of pack.bonds || []) for (const t of b.pins || []) { const x = addPin(overlay(), resolveName(b.name), t); if (x) x.src = 'carry'; }
+        logChange(d, 'carry', `이전 채팅에서 인계 · 인연 ${pack.bonds.length}명`, items, { undoable: true });
+        bump(d); builtCache = null; plotCache = null; state.injCache = null;
+        await saveDiary(d).catch(() => {});
+        notify('success', '이전 채팅의 기억을 이어받았습니다. 지난 줄거리는 ① 맨 앞에, 인연록은 밑바탕으로 들어갑니다.');
+        ui.render();
+    },
+    declineCarry: async () => {
+        const d = state.diary, k = cardKey(), pack = k ? state.settings.carry[k] : null;
+        if (!d || !pack) return;
+        (d.carryDeclined ||= []).push(pack.at);
+        await saveDiary(d).catch(() => {}); ui.render();
+    },
+    dropCarry: () => { const k = cardKey(); if (k) { delete state.settings.carry[k]; ctx().saveSettingsDebounced(); ui.render(); } },
+    // 페르소나
+    persona: () => ({ name: ctx().name1 || '', data: persona() }),
+    savePersona: async data => {
+        const me = ctx().name1 || '';
+        if (!me) return;
+        const p = cleanPersona(data, me);
+        if (!p.forms.length && !p.appearance) delete state.settings.personas[personaKey(me)];
+        else state.settings.personas[personaKey(me)] = p;
+        ctx().saveSettingsDebounced();
+        builtCache = null; state.injCache = null;
+        notify('success', `페르소나 「${me}」 공용 명부를 저장했습니다. 이 이름을 쓰는 모든 채팅에 적용됩니다.`);
+        ui.render();
+    },
+    // 그날의 사정 연동
+    rosterJSON: () => JSON.stringify(rosterExport(), null, 2),
+    // 변경 기록
+    changes: () => (state.diary?.changes || []).slice().reverse(),
+    canUndo: () => (state.diary?.undo ? { label: state.diary.undo.label, at: state.diary.undo.at } : null),
+    revertItem: async (changeId, k) => {
+        const d = state.diary, ch = d?.changes?.find(x => x.id === changeId), it = ch?.items[k];
+        if (!it || it.reverted) return;
+        if (it.type === 'entry') d.entries = d.entries.filter(e => e.id !== it.ref);
+        else if (it.type === 'fact') editItem(overlay(), it.ref, { hidden: true });
+        else if (it.type === 'thread' || it.type === 'divergence' || it.type === 'world') editPlot(plotOverlay(), it.ref, { hidden: true });
+        else if (it.type === 'resolved') editPlot(plotOverlay(), it.ref, { status: 'open' });
+        else if (it.type === 'act') d.acts = d.acts.filter(a => a.id !== it.ref);
+        else if (it.type === 'volume') d.volumes = d.volumes.filter(v => v.id !== it.ref);
+        else if (it.type === 'pin') removePin(overlay(), it.ref);
+        else return;
+        it.reverted = true;
+        if (it.type === 'entry' || it.type === 'act') resolveLayers(d);
+        bump(d); builtCache = null; plotCache = null;
+        await saveDiary(d).catch(() => {});
+        if (it.type === 'entry') { refreshPending(); reconcileSoon(); }
+        ui.render();
+    },
+    /** 마지막 가져오기·인계 직전으로 통째로 되돌립니다. */
+    undoLast: async () => {
+        const d = state.diary, c = ctx();
+        if (!d?.undo) return;
+        const ok = await c.callGenericPopup(`<p>「${escapeHtml(d.undo.label)}」 직전 상태로 기억 전체를 되돌릴까요? 그 뒤에 쓴 기록도 함께 사라집니다.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '되돌리기', cancelButton: '취소' });
+        if (ok !== 1) return;
+        const prev = JSON.parse(d.undo.data), changes = d.changes || [];
+        for (const k of Object.keys(d)) delete d[k];
+        Object.assign(d, prev, { changes, vectors: {} });
+        logChange(d, 'import', '되돌림: 가져오기·인계 직전으로', []);
+        bump(d); builtCache = null; plotCache = null; state.injCache = null;
+        await saveDiary(d).catch(() => {});
+        refreshPending(); reconcileSoon(true); ui.render();
+    },
+});
+/** 다른 확장용 명부: 이름·표기·관계 단계(지금 채팅) */
+function rosterExport() {
+    const d = state.diary, me = ctx().name1 || '';
+    if (!d) return null;
+    const b = built(), byName = new Map(b.bonds.map(x => [x.name, x]));
+    const sc = sceneState(d.entries);
+    return {
+        source: 'bimangrok', version: VERSION, chatId: state.chatId, rev: d.rev || 0,
+        user: { name: me, aliases: persona()?.forms || [], appearance: persona()?.appearance || '' },
+        present: presentNames(sc, resolveName, me, fallbackPresent()),
+        people: names().list.filter(e => e.kind === 'person').map(e => ({
+            name: e.canon, ko: e.forms?.ko || '', aliases: [...new Set([...Object.values(e.forms || {}), ...(e.variants || [])])].filter(x => x !== e.canon),
+            stage: byName.get(e.canon)?.stage || '', callsUser: byName.get(e.canon)?.callsUser || '', userCalls: byName.get(e.canon)?.userCalls || '',
+        })),
+    };
+}
+globalThis.Bimangrok = Object.freeze({
+    version: VERSION,
+    /** 지금 채팅의 인물 명부(이름·별칭·관계 단계)와 장면에 있는 인물. 기억이 없으면 null */
+    roster: () => { try { return rosterExport(); } catch { return null; } },
+    /** 이름 하나를 명부의 대표 표기로 */
+    resolve: name => resolveName(name),
+    /** 'bimangrok:updated' 이벤트(document)로 바뀐 때를 알 수 있습니다 */
+    event: 'bimangrok:updated',
+});
+
 async function touchPlot() { bump(state.diary); plotCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); }
 
 const d0rev = () => state.diary?.rev || 0;

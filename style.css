@@ -151,3 +151,7 @@ textarea.bmr-input { resize: vertical; font-family: ui-monospace, SFMono-Regular
 .bmr-add { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .bmr-add .bmr-input { flex: 1 1 12em; }
 .bmr-add .bmr-narrow { flex: 0 0 auto; width: auto; }
+
+/* v0.6 변경 기록 */
+.bmr-change { margin-top: 6px; }
+.bmr-change > summary, details.bmr-card > summary { cursor: pointer; }

@@ -21,11 +21,11 @@ export function parsePlot(obj) {
 
 /**
  * 장 목록과 덧씌움을 접습니다.
- * @returns {{threads:object[], divergences:object[]}} threads: {id,kind,text,status:'open'|'resolved',from,resolvedAt,age,user}
+ * @returns {{threads:object[], divergences:object[], world:object[]}} world: 가져오기·인계로 들어온 세계 사실(직접 추가 포함) threads: {id,kind,text,status:'open'|'resolved',from,resolvedAt,age,user}
  */
 export function buildPlot({ entries, overlay = emptyPlot() }) {
     const list = entries.filter(e => !e.empty && !e.stale).sort((a, b) => a.from.i - b.from.i);
-    const threads = new Map(), divergences = [];
+    const threads = new Map(), divergences = [], world = [];
     list.forEach((e, k) => {
         const p = e.plot;
         if (!p) return;
@@ -34,8 +34,9 @@ export function buildPlot({ entries, overlay = emptyPlot() }) {
         (p.diverged || []).forEach((text, j) => divergences.push({ id: `${e.id}:d${j}`, text, from: e.from.i }));
     });
     for (const a of overlay.added || []) {
-        if (a.type === 'divergence') divergences.push({ id: a.id, text: a.text, from: a.at ?? 0, user: true });
-        else threads.set(a.id, { id: a.id, kind: a.kind || 'foreshadow', text: a.text, status: 'open', from: a.at ?? 0, order: Infinity, resolvedAt: null, user: true });
+        if (a.type === 'divergence') divergences.push({ id: a.id, text: a.text, from: a.at ?? 0, user: true, src: a.src });
+        else if (a.type === 'world') world.push({ id: a.id, text: a.text, from: a.at ?? 0, user: true, src: a.src });
+        else threads.set(a.id, { id: a.id, kind: a.kind || 'foreshadow', text: a.text, status: a.status === 'resolved' ? 'resolved' : 'open', from: a.at ?? 0, order: Infinity, resolvedAt: null, user: true, src: a.src });
     }
     const total = list.length;
     const apply = x => {
@@ -45,7 +46,7 @@ export function buildPlot({ entries, overlay = emptyPlot() }) {
         return { ...x, ...(ed.text ? { text: ed.text } : {}), ...(ed.status ? { status: ed.status } : {}), edited: true };
     };
     const ts = [...threads.values()].map(apply).filter(Boolean).map(t => ({ ...t, age: t.order === Infinity ? 0 : total - 1 - t.order }));
-    return { threads: ts.sort((a, b) => a.from - b.from), divergences: divergences.map(apply).filter(Boolean).sort((a, b) => a.from - b.from) };
+    return { threads: ts.sort((a, b) => a.from - b.from), divergences: divergences.map(apply).filter(Boolean).sort((a, b) => a.from - b.from), world: world.map(apply).filter(Boolean) };
 }
 
 /** 서기에게 보낼 열린 목록(id 포함) — 풀린 것을 id로 돌려받습니다. */
@@ -64,15 +65,18 @@ export function plotText(built, { slowEvents = false, buriedAfter = 10, maxThrea
         .filter(t => !(slowEvents && (t.kind === 'foreshadow' || t.kind === 'mystery') && t.age >= buriedAfter))
         .slice(-maxThreads);
     const parts = [];
+    if (built.world?.length) parts.push(`<world_facts>\nEstablished facts about this story's world and situation. Newer messages override them.\n${built.world.map(w => `- ${w.text}`).join('\n')}\n</world_facts>`);
     if (open.length) parts.push(`<open_threads>\nUnresolved promises, setups and goals so far. Keep them consistent; pay them off only when the story naturally reaches them.\n${open.map(t => `- [${t.kind}] ${t.text}`).join('\n')}\n</open_threads>`);
     if (divergences && built.divergences.length) parts.push(`<divergences_from_canon>\nThis story has departed from the source material in these ways. They override canon.\n${built.divergences.map(d => `- ${d.text}`).join('\n')}\n</divergences_from_canon>`);
     return parts.join('\n\n');
 }
 
-export function addPlot(overlay, { type, kind, text, at }) {
+export function addPlot(overlay, { type, kind, text, at, src, status }) {
     const t = str(text, 400);
     if (!t) return null;
-    const item = { id: `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, type: type === 'divergence' ? 'divergence' : 'thread', kind: THREAD_KINDS.includes(kind) ? kind : 'foreshadow', text: t, at: at ?? 0 };
+    const item = { id: `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, type: ['divergence', 'world'].includes(type) ? type : 'thread', kind: THREAD_KINDS.includes(kind) ? kind : 'foreshadow', text: t, at: at ?? 0 };
+    if (src) item.src = src;          // 'import' | 'carry' — 가져오기·인계를 되돌릴 때 함께 지움
+    if (status === 'resolved') item.status = 'resolved';
     (overlay.added ||= []).push(item);
     return item;
 }
