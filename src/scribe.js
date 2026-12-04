@@ -1,8 +1,8 @@
-// 사서 — 장면 기록을 쓰는 모델 호출.
+// 서기 — 장면 기록을 쓰는 모델 호출.
 // 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
 // 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
 
-export const SYSTEM_PROMPT = `You are the archivist for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
+export const SYSTEM_PROMPT = `You are the scribe for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
 
 Rules:
 - Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms, and short quoted lines exactly as written in the original script (Korean, Chinese, Japanese, etc.). Do not romanize or translate them.
@@ -29,7 +29,7 @@ Return only one JSON object, no code fence, with this shape:
 
 const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
 
-export class LibrarianError extends Error {
+export class ScribeError extends Error {
     constructor(message, kind, detail = '') { super(message); this.kind = kind; this.detail = detail; }
 }
 
@@ -65,7 +65,7 @@ export function buildUserPrompt({ previous, lines, from, to }) {
 
 async function callProfile(ctx, profileId, system, user, L, signal) {
     const svc = ctx.ConnectionManagerRequestService;
-    if (!svc) throw new LibrarianError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
+    if (!svc) throw new ScribeError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
     const override = { temperature: L.temperature };
     if (L.reasoningOff) override.include_reasoning = false;
     const res = await svc.sendRequest(profileId, [{ role: 'system', content: system }, { role: 'user', content: user }], L.maxTokens,
@@ -92,7 +92,7 @@ export function listProfiles(ctx) {
  * @returns {Promise<{record:object, profileId:string}>}
  */
 export async function writeRecord(ctx, settings, payload, signal) {
-    const L = settings.librarian;
+    const L = settings.scribe;
     const user = buildUserPrompt(payload);
     const tries = [L.profileId];
     if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
@@ -102,17 +102,17 @@ export async function writeRecord(ctx, settings, payload, signal) {
         try {
             text = pid ? await callProfile(ctx, pid, SYSTEM_PROMPT, user, L, signal) : await callCurrent(ctx, SYSTEM_PROMPT, user, L);
         } catch (e) {
-            if (signal?.aborted) throw new LibrarianError('중지했습니다', 'aborted');
-            last = new LibrarianError(`사서 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
+            if (signal?.aborted) throw new ScribeError('중지했습니다', 'aborted');
+            last = new ScribeError(`서기 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
             continue;
         }
         const record = parseRecord(text);
         if (record) return { record, profileId: pid };
         const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
-        last = new LibrarianError(refused ? `사서가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `사서 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+        last = new ScribeError(refused ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `서기 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
             refused ? 'refused' : 'format', text.slice(0, 300));
     }
-    throw last || new LibrarianError('사서 호출 실패', 'call');
+    throw last || new ScribeError('서기 호출 실패', 'call');
 }
 
 // ---------- 연결 시험 ----------
@@ -128,7 +128,7 @@ export const TEST_EXCERPT = [
  * @returns {Promise<{ok:boolean, ms:number, title?:string, summary?:string, keepsNames?:boolean, kind?:string, message?:string, detail?:string}>}
  */
 export async function testProfile(ctx, settings, profileId) {
-    const one = { ...settings, librarian: { ...settings.librarian, profileId, fallbackProfileId: '' } };
+    const one = { ...settings, scribe: { ...settings.scribe, profileId, fallbackProfileId: '' } };
     const t0 = Date.now();
     try {
         const { record } = await writeRecord(ctx, one, { previous: null, lines: TEST_EXCERPT, from: 1, to: 4 });

@@ -6,7 +6,7 @@ let passed = 0, failed = 0; const fails = [];
 function ok(cond, name, extra = '') { if (cond) passed++; else { failed++; fails.push(`${name} ${extra}`); console.log('  ✗', name, extra); } }
 
 const { cleanText, parseRules, hash } = await import(R + '/src/clean.js');
-const { parseRecord } = await import(R + '/src/librarian.js');
+const { parseRecord } = await import(R + '/src/scribe.js');
 const { normalize } = await import(R + '/src/settings.js');
 const { readYeokrin, detectLang } = await import(R + '/src/preset.js');
 const { estimateTokens } = await import(R + '/src/recorder.js');
@@ -62,7 +62,7 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
         name: i % 2 ? 'Kai' : '수현', is_user: i % 2 === 0, is_system: false, send_date: 'd' + i,
         mes: i % 2 ? `<details>선택지</details>Kai smiled "레리야" #${i} ${'word '.repeat(words)}` : `나는 고개를 끄덕였다 #${i} ${'말 '.repeat(100)}`,
     });
-    const env = { files, prompts, handlers, toasts, chat, calls: [], saves: 0, popup: 1, librarian: null };
+    const env = { files, prompts, handlers, toasts, chat, calls: [], saves: 0, popup: 1, scribe: null };
     const ctx = {
         chat, chatMetadata: prefill?.meta || {}, extensionSettings: { connectionManager: { profiles: [{ id: 'p1', name: 'Flash' }, { id: 'p2', name: 'Backup' }] } },
         mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order: [{ identifier: 'yr-output-lang_ko', enabled: true }] }], prompts: [] },
@@ -77,7 +77,7 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
             sendRequest: async (pid, msgs) => {
                 const m = msgs[1].content.match(/messages #(\d+) to #(\d+)/);
                 env.calls.push({ pid, from: +m[1], to: +m[2], user: msgs[1].content });
-                if (env.librarian) return env.librarian(pid, m);
+                if (env.scribe) return env.scribe(pid, m);
                 return { content: JSON.stringify({ title: `Part ${m[1]}-${m[2]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: { location: 'roof' } }) };
             },
             getSupportedProfiles: () => ctx.extensionSettings.connectionManager.profiles,
@@ -112,7 +112,7 @@ async function boot(env, settings = {}) {
     await import(R + '/index.js?n=' + (++modN));
     await sleep(30);
     const S = env.ctx.extensionSettings.bimangrok;
-    S.librarian.profileId = 'p1'; S.record.batchTokens = 1500;
+    S.scribe.profileId = 'p1'; S.record.batchTokens = 1500;
     return S;
 }
 const waitIdle = async () => { await sleep(1200); };
@@ -125,7 +125,7 @@ console.log('[S1 기본 흐름]');
     ok(d && d.entries.length >= 5, '자동 기록', `${d?.entries.length}`);
     ok(d.entries.every((e, k) => k === 0 || e.from.i === d.entries[k - 1].to.i + 1), '기록 범위가 이어짐');
     ok(d.entries.at(-1).to.i < 59, '마지막 유저 메시지 앞까지만', `${d.entries.at(-1).to.i}`);
-    ok(!env.calls[0].user.includes('선택지'), '선택지 빼고 사서에게 보냄');
+    ok(!env.calls[0].user.includes('선택지'), '선택지 빼고 서기에게 보냄');
     ok(env.calls[1].user.includes('[Previous record'), '이전 기록 전달');
     let core = await env.gen();
     ok(env.hidden().length === 0 && !env.prompts.bimangrok_story?.v, '원문 유지 미설정이면 숨김·주입 없음');
@@ -200,9 +200,9 @@ console.log('[S5b 숨김 멈춤]');
 
 console.log('[S6b 연결 시험]');
 {
-    const { testProfile } = await import(R + '/src/librarian.js');
+    const { testProfile } = await import(R + '/src/scribe.js');
     const env = makeEnv({ n: 4 }); const S = await boot(env, {});
-    env.librarian = pid => pid === 'p1' ? { content: JSON.stringify({ title: 'Rain', summary: '서윤 met 하진; he promised to pick her up.', state: {} }) } : { content: 'I cannot help with that.' };
+    env.scribe = pid => pid === 'p1' ? { content: JSON.stringify({ title: 'Rain', summary: '서윤 met 하진; he promised to pick her up.', state: {} }) } : { content: 'I cannot help with that.' };
     const a = await testProfile(env.ctx, S, 'p1'), b = await testProfile(env.ctx, S, 'p2');
     ok(a.ok && a.keepsNames, '정상 프로필: 형식·이름 유지');
     ok(!b.ok && b.kind === 'refused', '거절 프로필 감지', JSON.stringify(b));
@@ -210,20 +210,20 @@ console.log('[S6b 연결 시험]');
     ok(env.calls.every(c => c.user.includes('#1 서윤')), '예문 전달');
 }
 
-console.log('[S6 사서 거절·형식 오류]');
+console.log('[S6 서기 거절·형식 오류]');
 {
     const env = makeEnv({ n: 20 }); const S = await boot(env, { record: { autoLimitBatches: 50 } });
-    S.librarian.fallbackProfileId = 'p2';
-    env.librarian = (pid, m) => pid === 'p1' ? { content: "I'm sorry, but I can't help with that." } : { content: JSON.stringify({ title: 'B', summary: 'ok', state: {} }) };
+    S.scribe.fallbackProfileId = 'p2';
+    env.scribe = (pid, m) => pid === 'p1' ? { content: "I'm sorry, but I can't help with that." } : { content: JSON.stringify({ title: 'B', summary: 'ok', state: {} }) };
     await env.emit('ms'); await waitIdle();
     ok(env.diary()?.entries.length >= 1 && env.diary().entries[0].profile === 'p2', '거절 → 대체 프로필');
     const env2 = makeEnv({ n: 20 }); const S2 = await boot(env2, { record: { autoLimitBatches: 50 } });
-    env2.librarian = () => ({ content: '{"title":"T","summary":"trunc' });
+    env2.scribe = () => ({ content: '{"title":"T","summary":"trunc' });
     await env2.emit('ms'); await waitIdle();
     ok(!env2.diary() || env2.diary().entries.length === 0, '형식 오류면 저장 안 함');
     ok(env2.toasts.some(([t, m]) => t === 'error' && m.includes('형식')), '형식 오류 알림');
     const env3 = makeEnv({ n: 20 }); await boot(env3, { record: { autoLimitBatches: 50 } });
-    env3.librarian = () => { throw new Error('429 rate limit'); };
+    env3.scribe = () => { throw new Error('429 rate limit'); };
     await env3.emit('ms'); await waitIdle();
     ok(env3.toasts.some(([t, m]) => t === 'error' && m.includes('호출 실패')), '호출 실패 알림');
 }
@@ -231,7 +231,7 @@ console.log('[S6 사서 거절·형식 오류]');
 console.log('[S7 기록 중 채팅 바뀜]');
 {
     const env = makeEnv({ n: 30 }); await boot(env, { record: { autoLimitBatches: 50 } });
-    env.librarian = async (pid, m) => { await sleep(300); return { content: JSON.stringify({ title: 'x', summary: 'y', state: {} }) }; };
+    env.scribe = async (pid, m) => { await sleep(300); return { content: JSON.stringify({ title: 'x', summary: 'y', state: {} }) }; };
     await env.emit('ms'); await sleep(900);
     env.chatId = 'chat-Z'; // 다른 채팅
     await sleep(600);
@@ -271,7 +271,7 @@ console.log('[S10 빈 메시지·예산]');
     const env = makeEnv({ n: 40 });
     for (let i = 1; i < 8; i += 2) env.chat[i].mes = '![](a.png)';
     const S = await boot(env, { record: { autoLimitBatches: 50 }, inject: { storyBudget: 500 } });
-    env.librarian = (pid, m) => ({ content: JSON.stringify({ title: 'P', summary: 'x '.repeat(600), state: {} }) });
+    env.scribe = (pid, m) => ({ content: JSON.stringify({ title: 'P', summary: 'x '.repeat(600), state: {} }) });
     await env.emit('ms'); await waitIdle();
     S.keep.tokens = 1500; await env.gen();
     const v = env.prompts.bimangrok_story?.v || '';

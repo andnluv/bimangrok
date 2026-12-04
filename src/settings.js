@@ -4,7 +4,7 @@ export const VERSION = '0.1.1';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
-    librarian: {
+    scribe: {
         profileId: '',          // '' = 지금 쓰는 연결(generateRaw)
         fallbackProfileId: '',  // 거절·형식 오류 때 다시 요청할 프로필
         maxTokens: 1500,
@@ -37,11 +37,11 @@ const num = (v, min, max, d) => { const n = Number(v); return Number.isFinite(n)
 
 export function normalize(raw) {
     const d = clone(DEFAULTS), r = raw && typeof raw === 'object' ? raw : {};
-    const L = { ...d.librarian, ...(r.librarian || {}) }, R = { ...d.record, ...(r.record || {}) }, I = { ...d.inject, ...(r.inject || {}) };
+    const L = { ...d.scribe, ...(r.scribe || r.librarian || {}) }, R = { ...d.record, ...(r.record || {}) }, I = { ...d.inject, ...(r.inject || {}) };
     const keepRaw = r.keep?.tokens;
     return {
         enabled: r.enabled !== false,
-        librarian: {
+        scribe: {
             profileId: String(L.profileId || ''), fallbackProfileId: String(L.fallbackProfileId || ''),
             maxTokens: num(L.maxTokens, 300, 8000, 1500),
             temperature: Math.min(2, Math.max(0, Number.isFinite(Number(L.temperature)) ? Number(L.temperature) : 0.3)),

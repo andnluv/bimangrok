@@ -4,7 +4,7 @@
 // - 확정 범위: 마지막 유저 메시지 앞까지(리롤이 끝나고 다음 입력을 보낸 시점에 확정).
 // - 비망록이 숨긴 메시지도 이야기의 일부로 보고 기록·지문 계산에 넣습니다.
 import { cleanText, hash, parseRules } from './clean.js';
-import { writeRecord } from './librarian.js';
+import { writeRecord } from './scribe.js';
 
 export const HIDE_FLAG = 'bimangrok_hidden';
 

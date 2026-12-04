@@ -5,7 +5,7 @@ import { Recorder, isStory, HIDE_FLAG } from './src/recorder.js';
 import { hidePlan, storyPlan, clearPrompts, headerLang, sceneBlock, lastEntry, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
-import { profileName, testProfile } from './src/librarian.js';
+import { profileName, testProfile } from './src/scribe.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -243,7 +243,7 @@ const app = {
             const calls = Math.floor(p.tokens / size);
             const html = `<h3>밀린 기록 시작</h3>
 <p>아직 기록 안 된 메시지 <b>${p.count.toLocaleString()}개</b>, 약 <b>${p.tokens.toLocaleString()}토큰</b>(어림)입니다.</p>
-<p>묶음 ${size.toLocaleString()}토큰 기준으로 사서를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 사서: ${escapeHtml(profileName(c, state.settings.librarian.profileId))}</p>
+<p>묶음 ${size.toLocaleString()}토큰 기준으로 서기를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 서기: ${escapeHtml(profileName(c, state.settings.scribe.profileId))}</p>
 <p>도중에 [중지]로 멈출 수 있고, 멈춘 곳부터 다시 이어 씁니다.</p>`;
             const r = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: '시작', cancelButton: '취소' });
             if (r !== 1) return;
@@ -258,12 +258,12 @@ const app = {
         refreshPending();
     },
     stop: () => recorder.stop(),
-    testLibrarian: async () => {
+    testScribe: async () => {
         const s = state.settings, c = ctx();
-        const ids = [s.librarian.profileId];
-        if (s.librarian.fallbackProfileId && s.librarian.fallbackProfileId !== s.librarian.profileId) ids.push(s.librarian.fallbackProfileId);
+        const ids = [s.scribe.profileId];
+        if (s.scribe.fallbackProfileId && s.scribe.fallbackProfileId !== s.scribe.profileId) ids.push(s.scribe.fallbackProfileId);
         const out = [];
-        for (const id of ids) out.push({ id, name: profileName(c, id), role: out.length ? '대체' : '사서', ...(await testProfile(c, s, id)) });
+        for (const id of ids) out.push({ id, name: profileName(c, id), role: out.length ? '대체' : '서기', ...(await testProfile(c, s, id)) });
         return out;
     },
     pauseHiding: async () => {
