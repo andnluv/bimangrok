@@ -264,7 +264,7 @@ export class DiaryWindow {
             section('주입',
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),
-                    '넘치면 오래된 기록부터 뺍니다. 장·권 요약으로 압축하는 기능은 v0.5에서 들어옵니다.'),
+                    '넘치면 오래된 기록부터 뺍니다. 막·권 요약으로 압축하는 기능은 v0.5에서 들어옵니다.'),
                 field('머리말 언어', lang, '주입 맨 앞에 "참고용 기록, 응답은 ○○어로" 한 줄을 이 언어로 붙입니다. 기록 본문은 영어입니다.')));
     }
 }
