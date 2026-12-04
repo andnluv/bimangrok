@@ -1,0 +1,140 @@
+// 사서 — 장면 기록을 쓰는 모델 호출.
+// 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
+// 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
+
+export const SYSTEM_PROMPT = `You are the archivist for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
+
+Rules:
+- Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms, and short quoted lines exactly as written in the original script (Korean, Chinese, Japanese, etc.). Do not romanize or translate them.
+- Record what actually happened in the excerpt, including violence and sexual content, plainly and specifically, without euphemism, judgment, or warnings.
+- Record only what happened. Ignore out-of-character notes, status panels, and options that were not chosen. Do not invent or speculate.
+- Be concrete: who did what to whom, decisions, promises and conditions, firsts, changes in how characters address each other, secrets revealed (and who learned them), relationship shifts, injuries and physical states, important objects, dates and in-story time.
+- When knowledge is limited, say who knows (e.g. "told only Y", "X overheard").
+- The "Previous record" is context only. Do not repeat it.
+
+Return only one JSON object, no code fence, with this shape:
+{
+  "title": "short English title for this part (max 8 words)",
+  "summary": "English past-tense record, 3-10 sentences, dense with specifics",
+  "quotes": ["0-3 lines worth remembering, verbatim in the original language, with speaker: 'Name: line'"],
+  "state": {
+    "location": "where the scene stands at the end of the excerpt",
+    "time": "in-story date/time at the end, if known",
+    "present": ["characters present at the end"],
+    "ongoing": "what is in progress at the end, one sentence",
+    "continues": true
+  }
+}
+"continues" is true if the same scene is still going on at the end of the excerpt, false if it clearly ended or cut away.`;
+
+const REFUSAL = /\b(I can(?:'|no)t|I'm (?:not able|unable)|I am (?:not able|unable)|I won't|cannot (?:comply|assist|help|continue))\b|죄송하지만|도와드릴 수 없|申し訳|抱歉|无法(?:协助|提供)/i;
+
+export class LibrarianError extends Error {
+    constructor(message, kind, detail = '') { super(message); this.kind = kind; this.detail = detail; }
+}
+
+/** 모델 응답에서 JSON 하나를 꺼냅니다. */
+export function parseRecord(text) {
+    let s = String(text || '').trim();
+    s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    const a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a < 0 || b <= a) return null;
+    let obj;
+    try { obj = JSON.parse(s.slice(a, b + 1)); } catch { return null; }
+    if (!obj || typeof obj.summary !== 'string' || !obj.summary.trim()) return null;
+    const st = obj.state && typeof obj.state === 'object' ? obj.state : {};
+    const str = v => (typeof v === 'string' ? v.trim() : '');
+    return {
+        title: str(obj.title).slice(0, 120) || 'Untitled',
+        summary: obj.summary.trim(),
+        quotes: Array.isArray(obj.quotes) ? obj.quotes.filter(q => typeof q === 'string' && q.trim()).map(q => q.trim()).slice(0, 5) : [],
+        state: {
+            location: str(st.location), time: str(st.time),
+            present: Array.isArray(st.present) ? st.present.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim()) : [],
+            ongoing: str(st.ongoing), continues: st.continues !== false,
+        },
+    };
+}
+
+export function buildUserPrompt({ previous, lines, from, to }) {
+    const prev = previous
+        ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
+        : '';
+    return `${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.`;
+}
+
+async function callProfile(ctx, profileId, system, user, L, signal) {
+    const svc = ctx.ConnectionManagerRequestService;
+    if (!svc) throw new LibrarianError('연결 프로필 기능(Connection Manager)을 찾을 수 없습니다', 'setup');
+    const override = { temperature: L.temperature };
+    if (L.reasoningOff) override.include_reasoning = false;
+    const res = await svc.sendRequest(profileId, [{ role: 'system', content: system }, { role: 'user', content: user }], L.maxTokens,
+        { stream: false, signal, extractData: true, includePreset: false, includeInstruct: true }, override);
+    return typeof res === 'string' ? res : String(res?.content ?? '');
+}
+
+async function callCurrent(ctx, system, user, L) {
+    return String(await ctx.generateRaw({ prompt: user, systemPrompt: system, responseLength: L.maxTokens }) ?? '');
+}
+
+export function profileName(ctx, id) {
+    if (!id) return '지금 쓰는 연결';
+    const p = ctx.extensionSettings?.connectionManager?.profiles?.find(x => x.id === id);
+    return p?.name || '(지워진 프로필)';
+}
+
+export function listProfiles(ctx) {
+    try { return ctx.ConnectionManagerRequestService?.getSupportedProfiles?.() || []; } catch { return []; }
+}
+
+/**
+ * 기록 하나를 씁니다. 형식이 깨지거나 거절이면 대체 프로필로 한 번 더 부릅니다. 거절문은 저장하지 않습니다.
+ * @returns {Promise<{record:object, profileId:string}>}
+ */
+export async function writeRecord(ctx, settings, payload, signal) {
+    const L = settings.librarian;
+    const user = buildUserPrompt(payload);
+    const tries = [L.profileId];
+    if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
+    let last = null;
+    for (const pid of tries) {
+        let text;
+        try {
+            text = pid ? await callProfile(ctx, pid, SYSTEM_PROMPT, user, L, signal) : await callCurrent(ctx, SYSTEM_PROMPT, user, L);
+        } catch (e) {
+            if (signal?.aborted) throw new LibrarianError('중지했습니다', 'aborted');
+            last = new LibrarianError(`사서 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
+            continue;
+        }
+        const record = parseRecord(text);
+        if (record) return { record, profileId: pid };
+        const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
+        last = new LibrarianError(refused ? `사서가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `사서 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+            refused ? 'refused' : 'format', text.slice(0, 300));
+    }
+    throw last || new LibrarianError('사서 호출 실패', 'call');
+}
+
+// ---------- 연결 시험 ----------
+export const TEST_EXCERPT = [
+    '#1 서윤: 「선배, 아직 안 갔어요?」 나는 우산을 접으며 연구실 문을 열었다.',
+    '#2 하진: 하진은 모니터에서 눈을 떼지 않은 채 대답했다. 「너 기다렸지. 비 오잖아.」 그는 의자에서 일어나 내 젖은 머리카락을 손끝으로 털어 주었다. 「다음부턴 전화해. 데리러 갈게.」',
+    '#3 서윤: 「…약속이에요?」',
+    '#4 하진: 「약속.」 그는 처음으로 내 이름을 부르며 웃었다. 「서윤아.」',
+];
+
+/**
+ * 프로필 하나만 따로 불러 기록 형식이 나오는지 봅니다. 대체 프로필로 넘기지 않습니다.
+ * @returns {Promise<{ok:boolean, ms:number, title?:string, summary?:string, keepsNames?:boolean, kind?:string, message?:string, detail?:string}>}
+ */
+export async function testProfile(ctx, settings, profileId) {
+    const one = { ...settings, librarian: { ...settings.librarian, profileId, fallbackProfileId: '' } };
+    const t0 = Date.now();
+    try {
+        const { record } = await writeRecord(ctx, one, { previous: null, lines: TEST_EXCERPT, from: 1, to: 4 });
+        const text = `${record.summary} ${record.quotes.join(' ')}`;
+        return { ok: true, ms: Date.now() - t0, title: record.title, summary: record.summary, keepsNames: /서윤|하진/.test(text) };
+    } catch (e) {
+        return { ok: false, ms: Date.now() - t0, kind: e?.kind || 'call', message: e?.message || String(e), detail: e?.detail || '' };
+    }
+}

@@ -1,0 +1,260 @@
+// 비망록 창 — 요술봉 메뉴의 「비망록」으로 엽니다. 기록 / 미리보기 / 설정 세 탭.
+// 툴팁(title)은 쓰지 않고, 필요한 설명은 항목 아래에 글로 둡니다.
+import { icon } from './icons.js';
+import { VERSION } from './settings.js';
+import { listProfiles, profileName } from './librarian.js';
+import { parseRules } from './clean.js';
+
+const MENU_ID = 'bimangrok_wand_item';
+
+function h(tag, attrs = {}, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'class') n.className = v;
+        else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+        else if (k === 'value') n.value = v;
+        else if (k === 'checked') n.checked = !!v;
+        else n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    return n;
+}
+const btn = (label, onClick, { cls = '', ic = null, disabled = false } = {}) =>
+    h('button', { type: 'button', class: `bmr-btn ${cls}`, onclick: onClick, disabled }, ic ? icon(ic, 16) : null, label ? h('span', {}, label) : null);
+const fmt = n => Number(n || 0).toLocaleString('ko-KR');
+const when = t => { try { return new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
+
+export class DiaryWindow {
+    constructor(app) { this.app = app; this.root = null; this.tab = 'records'; this.editing = null; this.previewData = null; }
+
+    registerMenu(tries = 0) {
+        const menu = document.getElementById('extensionsMenu');
+        if (!menu) { if (tries < 20) setTimeout(() => this.registerMenu(tries + 1), 500); return; }
+        if (document.getElementById(MENU_ID)) return;
+        const item = h('div', { id: MENU_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0' },
+            h('div', { class: 'extensionsMenuExtensionButton bmr-menu-icon' }, icon('book', 16)), h('span', {}, '비망록'));
+        item.addEventListener('click', () => { this.open(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
+        item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); } });
+        menu.append(h('div', { class: 'extension_container interactable', id: `${MENU_ID}_box` }, item));
+    }
+
+    get isOpen() { return !!this.root; }
+
+    open(tab) {
+        if (tab) this.tab = tab;
+        if (this.root) { this.render(); return; }
+        this.root = h('div', { class: 'bmr-overlay', onclick: e => { if (e.target === this.root) this.close(); } });
+        this.onKey = e => { if (e.key === 'Escape' && this.root) { e.stopPropagation(); this.close(); } };
+        document.addEventListener('keydown', this.onKey, true);
+        document.body.append(this.root);
+        this.render();
+        this.app.refreshPending?.();
+    }
+
+    close() {
+        document.removeEventListener('keydown', this.onKey, true);
+        this.root?.remove(); this.root = null; this.editing = null;
+    }
+
+    render() {
+        if (!this.root) return;
+        const s = this.app.settings();
+        const win = h('div', { class: 'bmr-win', 'data-theme': s.ui.theme, role: 'dialog', 'aria-label': '비망록' },
+            h('header', { class: 'bmr-head' },
+                h('div', { class: 'bmr-title' }, icon('book', 20), h('strong', {}, '비망록'), h('span', { class: 'bmr-sub' }, `DIARY · v${VERSION}`)),
+                btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' })),
+            h('nav', { class: 'bmr-tabs' },
+                ...[['records', '기록', 'list'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
+                    h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
+            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
+        const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
+        this.root.replaceChildren(win);
+        const body = this.root.querySelector('.bmr-body');
+        if (body) body.scrollTop = scroll;
+    }
+
+    // ---------- 기록 ----------
+    records() {
+        const st = this.app.status();
+        const wrap = h('div', { class: 'bmr-stack' });
+        if (!st.chatId) return h('p', { class: 'bmr-empty' }, '채팅을 열면 그 채팅의 기록이 여기에 보입니다.');
+        if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '기록을 불러오는 중입니다.');
+        const s = this.app.settings();
+        const card = h('section', { class: 'bmr-card bmr-status' },
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '기록'), h('span', {}, `${st.entries}개${st.stale ? ` · 원문이 바뀐 기록 ${st.stale}개` : ''}`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '아직 기록 안 됨'), h('span', {}, st.pending ? `메시지 ${fmt(st.pending.count)}개 · 약 ${fmt(st.pending.tokens)}토큰(어림)` : '계산 중')),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '원문 유지'), h('span', {}, s.keep.tokens ? `최근 ${fmt(s.keep.tokens)}토큰 · 숨긴 원문 ${fmt(st.hidden)}개${s.keep.paused ? ' · 숨김 멈춤' : ''}` : `미설정 — 숨기지 않습니다${st.hidden ? ` (남은 숨김 ${fmt(st.hidden)}개는 곧 풉니다)` : ''}`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '사서'), h('span', {}, profileName(this.app.ctx(), s.librarian.profileId) + (s.librarian.fallbackProfileId ? ` → ${profileName(this.app.ctx(), s.librarian.fallbackProfileId)}` : ''))));
+        if (!s.enabled) card.append(h('p', { class: 'bmr-note bmr-warn' }, '비망록이 꺼져 있습니다. 설정 탭에서 켜면 기록과 주입이 시작됩니다.'));
+        if (s.keep.paused) card.append(h('p', { class: 'bmr-note bmr-warn' }, '숨김을 멈춘 상태입니다. 기록은 계속 쌓이지만 원문을 숨기지 않습니다.'));
+        if (!s.keep.tokens) card.append(h('p', { class: 'bmr-note' }, '원문 유지 범위를 설정 탭에 토큰 수로 넣으면, 그보다 오래되고 기록된 원문을 채팅에서 숨기고 기록이 대신 들어갑니다. 비워 두면 기록만 쌓입니다.'));
+        if (st.backlog) card.append(h('p', { class: 'bmr-note bmr-warn' }, `밀린 기록이 많아 자동 기록을 멈췄습니다. 아래 [밀린 기록 모두]로 시작하세요. 사서 호출은 약 ${fmt(st.backlogCalls)}회입니다.`));
+        const actions = h('div', { class: 'bmr-actions' });
+        if (st.running) {
+            actions.append(h('span', { class: 'bmr-progress' }, st.progress ? `기록 중 ${st.progress.done}/${st.progress.total}` : '기록 중'), btn('중지', () => this.app.stop(), { ic: 'square' }));
+        } else {
+            actions.append(
+                btn('지금 기록', () => this.app.runNow({ force: true }), { ic: 'play', disabled: !s.enabled }),
+                btn('밀린 기록 모두', () => this.app.runNow({ force: false, all: true }), { ic: 'refresh', disabled: !s.enabled }));
+        }
+        if (s.keep.paused) actions.append(btn('숨김 다시 켜기', () => this.app.resumeHiding(), { ic: 'eye' }));
+        else if (st.hidden) actions.append(btn('숨김 모두 풀기', () => this.app.pauseHiding(), { ic: 'eye', cls: 'danger' }));
+        card.append(actions, h('p', { class: 'bmr-note' }, '[지금 기록]은 덜 찬 묶음까지 마지막 유저 메시지 앞까지 기록합니다. [밀린 기록 모두]는 꽉 찬 묶음만 차례로 기록합니다.'));
+        wrap.append(card);
+
+        const list = this.app.diary()?.entries || [];
+        if (!list.length) wrap.append(h('p', { class: 'bmr-empty' }, '아직 기록이 없습니다.'));
+        for (const e of [...list].reverse()) wrap.append(this.entryCard(e));
+        return wrap;
+    }
+
+    entryCard(e) {
+        const card = h('article', { class: `bmr-card bmr-entry${e.stale ? ' stale' : ''}${e.empty ? ' empty' : ''}` });
+        card.append(h('div', { class: 'bmr-entry-head' },
+            h('span', { class: 'bmr-range' }, `#${e.from.i}–#${e.to.i}`),
+            h('strong', {}, e.title || ''),
+            e.stale ? h('span', { class: 'bmr-badge' }, icon('alert', 14), '원문이 바뀜') : null,
+            e.edited ? h('span', { class: 'bmr-badge soft' }, '직접 고침') : null));
+        if (this.editing === e.id) {
+            // 기록 중 창이 다시 그려져도 고치던 글이 사라지지 않게 draft에 붙잡아 둡니다.
+            const ta = h('textarea', { class: 'bmr-input bmr-edit', rows: '8', oninput: ev => { this.draft = ev.target.value; } });
+            ta.value = this.draft ?? e.summary;
+            card.append(ta, h('div', { class: 'bmr-actions' },
+                btn('저장', () => { this.app.editEntry(e.id, ta.value); this.editing = null; this.draft = null; this.render(); }, { ic: 'check', cls: 'primary' }),
+                btn('취소', () => { this.editing = null; this.draft = null; this.render(); })));
+        } else if (!e.empty) {
+            card.append(h('p', { class: 'bmr-summary' }, e.summary));
+            if (e.quotes?.length) card.append(h('ul', { class: 'bmr-quotes' }, ...e.quotes.map(q => h('li', {}, q))));
+            const st = e.state || {};
+            const sc = [st.location, st.time, (st.present || []).join(', '), st.ongoing].filter(Boolean).join(' · ');
+            if (sc) card.append(h('p', { class: 'bmr-scene' }, sc));
+        }
+        card.append(h('div', { class: 'bmr-meta' }, `${fmt(e.tokens)}토큰 · ${e.empty ? '내용 없음' : profileName(this.app.ctx(), e.profile)} · ${when(e.at)}`));
+        if (this.editing !== e.id) {
+            card.append(h('div', { class: 'bmr-actions small' },
+                e.empty ? null : btn('편집', () => { this.editing = e.id; this.draft = null; this.render(); }, { ic: 'pen' }),
+                btn('다시 기록', () => this.app.rerecord(e.id), { ic: 'refresh', disabled: this.app.status().running }),
+                btn('삭제', () => this.app.deleteEntry(e.id), { ic: 'trash', cls: 'danger' })));
+        }
+        return card;
+    }
+
+    // ---------- 미리보기 ----------
+    async runPreview() {
+        this.previewData = { loading: true };
+        this.render();
+        try { this.previewData = await this.app.preview(); } catch (e) { this.previewData = { error: String(e?.message || e) }; }
+        if (this.tab === 'preview') this.render();
+    }
+
+    preview() {
+        const d = this.previewData;
+        const wrap = h('div', { class: 'bmr-stack' }, h('div', { class: 'bmr-actions' }, btn('다시 계산', () => this.runPreview(), { ic: 'refresh' })));
+        if (!d || d.loading) { wrap.append(h('p', { class: 'bmr-empty' }, '계산 중입니다.')); return wrap; }
+        if (d.error) { wrap.append(h('p', { class: 'bmr-empty bmr-warn' }, d.error)); return wrap; }
+        const hp = d.hide, sp = d.sp;
+        const yr = d.yeokrin;
+        wrap.append(h('section', { class: 'bmr-card' },
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '머리말 언어'), h('span', {}, `${d.lang.lang} (${d.lang.from})`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '역린'), h('span', {}, yr.found ? `감지 · 켜진 토글 ${yr.ids.length}개` : '감지 안 됨')),
+            yr.found ? h('p', { class: 'bmr-note' }, `언어 ${yr.lang || '없음'} · 선택지 ${yr.choices ? '켬' : '끔'} · 사건 줄이기 ${yr.slowEvents ? '켬' : '끔'} · NPC 주도 ${yr.npcLead ? '켬' : '끔'} · 문서 삽입 ${yr.documents ? '켬' : '끔'}`) : null,
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '지금 비망록이 숨긴 원문'), h('span', {}, `${fmt(d.nowHidden)}개`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 생성 때 숨길 범위'), h('span', {}, hp.desired.size ? `#${hp.from}–#${hp.to} (${fmt(hp.desired.size)}개)` : '없음')),
+            hp.hid || hp.shown ? h('p', { class: 'bmr-note' }, `다음 생성 때 ${[hp.hid ? `${fmt(hp.hid)}개를 더 숨깁니다` : '', hp.shown ? `${fmt(hp.shown)}개를 다시 풉니다` : ''].filter(Boolean).join(' · ')}.`) : null,
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '남는 원문'), h('span', {}, hp.keep ? `약 ${fmt(hp.keptTokens)}토큰 / 설정 ${fmt(hp.keep)}` : '전부(원문 유지 미설정)')),
+            hp.blockedBy !== null ? h('p', { class: 'bmr-note bmr-warn' }, `#${hp.blockedBy}부터는 아직 기록이 없어 숨기지 않습니다. 기록이 쌓이면 더 숨깁니다.`) : null,
+            h('p', { class: 'bmr-note' }, '숨김은 생성을 시작할 때 맞춥니다. 비망록이 숨긴 메시지만 비망록이 다시 풀고, 직접 숨긴 메시지는 건드리지 않습니다.')));
+        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+        return wrap;
+    }
+    block(title, text, tokens, sub, header) {
+        return h('section', { class: 'bmr-card' },
+            h('div', { class: 'bmr-entry-head' }, h('strong', {}, title), h('span', { class: 'bmr-meta' }, text ? `${fmt(tokens)}토큰 · ${sub}` : '넣지 않음')),
+            text ? h('pre', { class: 'bmr-pre' }, `${header}\n${text}`) : null);
+    }
+
+    // ---------- 사서 연결 시험 ----------
+    testBlock() {
+        const t = this.testState;
+        const box = h('div', { class: 'bmr-field' },
+            h('div', { class: 'bmr-actions' }, btn(t?.running ? '시험 중…' : '연결 시험', () => this.runTest(), { ic: 'play', disabled: !!t?.running })),
+            h('p', { class: 'bmr-note' }, '짧은 예문 하나로 사서와 대체 프로필을 각각 따로 불러, 기록 형식(JSON)이 나오는지·거절하는지·이름을 원문 그대로 두는지 봅니다. 기억에는 저장하지 않습니다.'));
+        for (const r of t?.results || []) {
+            box.append(h('div', { class: `bmr-test ${r.ok ? 'ok' : 'bad'}` },
+                h('div', { class: 'bmr-entry-head' }, icon(r.ok ? 'check' : 'alert', 14), h('strong', {}, `${r.role} · ${r.name}`), h('span', { class: 'bmr-meta' }, `${(r.ms / 1000).toFixed(1)}초`)),
+                r.ok
+                    ? [h('p', { class: 'bmr-note' }, `형식 정상${r.keepsNames ? ' · 이름 원문 유지' : ' · 이름이 원문(한글)으로 남지 않음 — 확인 필요'}`), h('p', { class: 'bmr-summary' }, `${r.title}\n${r.summary}`)]
+                    : [h('p', { class: 'bmr-note bmr-warn' }, r.message), r.detail ? h('pre', { class: 'bmr-pre' }, r.detail) : null]));
+        }
+        if (t?.error) box.append(h('p', { class: 'bmr-note bmr-warn' }, t.error));
+        return box;
+    }
+
+    async runTest() {
+        this.testState = { running: true, results: this.testState?.results || [] };
+        this.render();
+        try { this.testState = { results: await this.app.testLibrarian() }; } catch (e) { this.testState = { error: String(e?.message || e) }; }
+        if (this.root && this.tab === 'settings') this.render();
+    }
+
+    // ---------- 설정 ----------
+    settingsTab() {
+        const s = this.app.settings(), ctx = this.app.ctx();
+        const save = () => { this.app.saveSettings(); };
+        const profiles = listProfiles(ctx);
+        const profileSelect = (value, onChange, emptyLabel) => {
+            const sel = h('select', { class: 'bmr-input', onchange: e => onChange(e.target.value) },
+                h('option', { value: '' }, emptyLabel), ...profiles.map(p => h('option', { value: p.id }, p.name)));
+            sel.value = value;
+            if (value && !profiles.some(p => p.id === value)) sel.append(h('option', { value, selected: true }, '(찾을 수 없는 프로필)'));
+            return sel;
+        };
+        const numInput = (value, onChange, { min, max, step = 1, placeholder = '' } = {}) =>
+            h('input', { class: 'bmr-input', type: 'number', min, max, step, placeholder, value: value ?? '', onchange: e => { onChange(e.target.value); save(); this.render(); } });
+        const check = (value, label, onChange) => h('label', { class: 'bmr-check' },
+            h('input', { type: 'checkbox', checked: value, onchange: e => { onChange(e.target.checked); save(); this.render(); } }), h('span', {}, label));
+        const field = (label, control, note) => h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, label), control, note ? h('p', { class: 'bmr-note' }, note) : null);
+        const section = (title, ...kids) => h('section', { class: 'bmr-card' }, h('h3', {}, title), ...kids);
+
+        const theme = h('select', { class: 'bmr-input', onchange: e => { s.ui.theme = e.target.value; save(); this.render(); } },
+            ...[['paper', 'Paper · 페이퍼'], ['nocturne', 'Nocturne · 녹턴'], ['porcelain', 'Porcelain · 포슬린'], ['studio', 'Studio · 스튜디오']].map(([v, n]) => h('option', { value: v }, n)));
+        theme.value = s.ui.theme;
+        const lang = h('select', { class: 'bmr-input', onchange: e => { s.inject.headerLang = e.target.value; save(); } },
+            ...[['auto', '자동 (역린 언어 토글 → 유저 입력 언어)'], ['ko', '한국어'], ['ja', '日本語'], ['zh', '中文'], ['en', 'English']].map(([v, n]) => h('option', { value: v }, n)));
+        lang.value = s.inject.headerLang;
+        const rules = h('textarea', { class: 'bmr-input', rows: '4', placeholder: '/<div class="status">[\\s\\S]*?<\\/div>/gi', onchange: e => { s.record.extraRegex = e.target.value; save(); this.render(); } });
+        rules.value = s.record.extraRegex;
+        const ruleErrors = parseRules(s.record.extraRegex).errors;
+
+        return h('div', { class: 'bmr-stack' },
+            section('기본',
+                check(s.enabled, '비망록 켜기', v => { s.enabled = v; this.app.onToggle(); }),
+                field('창 테마', theme)),
+            section('사서',
+                field('연결 프로필', profileSelect(s.librarian.profileId, v => { s.librarian.profileId = v; save(); }, '지금 쓰는 연결'),
+                    '기록을 쓰는 모델입니다. 연결 프로필(Connection Manager)에 만들어 둔 것을 고르면 프리셋 프롬프트 없이 그 프로필만 따로 부릅니다.'),
+                field('대체 프로필', profileSelect(s.librarian.fallbackProfileId, v => { s.librarian.fallbackProfileId = v; save(); }, '없음'),
+                    '사서가 거절하거나 형식이 깨졌을 때 한 번 더 부를 프로필입니다. 거절문은 저장하지 않습니다.'),
+                this.testBlock(),
+                field('최대 응답 토큰', numInput(s.librarian.maxTokens, v => { s.librarian.maxTokens = Number(v) || 1500; }, { min: 300, max: 8000 })),
+                field('온도', numInput(s.librarian.temperature, v => { s.librarian.temperature = Number(v); }, { min: 0, max: 2, step: 0.05 })),
+                check(s.librarian.reasoningOff, '추론 끄기 (프로필 호출 때 추론 내용을 요청하지 않음)', v => { s.librarian.reasoningOff = v; })),
+            section('기록',
+                field('묶음 크기 (토큰)', numInput(s.record.batchTokens, v => { s.record.batchTokens = Number(v) || 6000; }, { min: 1000, max: 40000, step: 500 }),
+                    '아직 기록 안 된 원문이 이만큼 쌓이면, 다음 유저 입력을 보낼 때 장면 기록 하나를 씁니다. 리롤이 끝난 응답만 기록합니다.'),
+                field('자동 기록 한도 (묶음 수)', numInput(s.record.autoLimitBatches, v => { s.record.autoLimitBatches = Number(v) || 3; }, { min: 1, max: 50 }),
+                    '밀린 양이 이 묶음 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 사서 호출이 몰리지 않게).'),
+                check(s.record.stripCodeBlocks, '``` 코드 블록 빼고 기록 (상태창을 코드 블록에 넣는 카드용)', v => { s.record.stripCodeBlocks = v; }),
+                field('추가로 뺄 부분 (정규식, 한 줄에 하나)', rules,
+                    ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),
+            section('원문 유지',
+                field('원문 유지 범위 (토큰)', numInput(s.keep.tokens, v => { s.keep.tokens = v === '' ? null : Math.max(1000, Math.round(Number(v)) || 0) || null; }, { min: 1000, max: 1000000, step: 1000, placeholder: '비워 두면 원문을 빼지 않음' }),
+                    '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.')),
+            section('주입',
+                check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
+                field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),
+                    '넘치면 오래된 기록부터 뺍니다. 장·권 요약으로 압축하는 기능은 v0.5에서 들어옵니다.'),
+                field('머리말 언어', lang, '주입 맨 앞에 "참고용 기록, 응답은 ○○어로" 한 줄을 이 언어로 붙입니다. 기록 본문은 영어입니다.')));
+    }
+}
