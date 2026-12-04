@@ -77,9 +77,24 @@ export class Recorder {
         return n;
     }
 
-    rangeHash(chat, from, to, rules = this.rules()) {
+    /**
+     * 지문용 원문 — 사용자 설정(코드 블록 제거·추가 정규식)과 상관없이 늘 같은 방식으로 정리합니다.
+     * 설정을 바꿔도 기록이 '원문이 바뀜'이 되지 않게.
+     */
+    hashText(m) {
+        const raw = String(m?.mes ?? '');
+        const key = `h|${raw.length}|${hash(raw)}`;
+        const hit = this.cleanCache.get(key);
+        if (hit !== undefined) return hit;
+        const out = cleanText(raw, { stripCodeBlocks: true, rules: [] });
+        if (this.cleanCache.size > 8000) this.cleanCache.clear();
+        this.cleanCache.set(key, out);
+        return out;
+    }
+
+    rangeHash(chat, from, to) {
         const parts = [];
-        for (let i = from; i <= to; i++) if (isStory(chat[i])) parts.push(this.text(chat[i], rules));
+        for (let i = from; i <= to; i++) if (isStory(chat[i])) parts.push(this.hashText(chat[i]));
         return hash(parts.join('␞'));
     }
 
@@ -92,7 +107,6 @@ export class Recorder {
         const byDate = new Map();
         chat.forEach((m, i) => { if (m?.send_date && !byDate.has(m.send_date)) byDate.set(m.send_date, i); });
         const find = ref => (chat[ref.i]?.send_date === ref.date ? ref.i : byDate.get(ref.date));
-        const rules = this.rules();
         let newlyStale = 0;
         for (const e of diary.entries) {
             const f = find(e.from), t = find(e.to);
@@ -100,7 +114,7 @@ export class Recorder {
             if (f === undefined || t === undefined || t < f) stale = true;
             else {
                 e.from.i = f; e.to.i = t;
-                stale = this.rangeHash(chat, f, t, rules) !== e.hash;
+                stale = this.rangeHash(chat, f, t) !== e.hash;
             }
             if (stale && !e.stale) newlyStale++;
             e.stale = stale;
@@ -191,7 +205,8 @@ export class Recorder {
             this.progress = { done: 0, total: Math.max(1, Math.min(max, Math.ceil(p.tokens / size))) };
             this.onChange();
             const chatId = this.getCtx().getCurrentChatId?.();
-            while (done < max) {
+            const signal = this.ctrl.signal;
+            while (done < max && !signal.aborted) {
                 const batch = await this.nextBatch(diary);
                 if (!batch || (!batch.full && !force)) break;
                 if (!batch.lines.length) {
@@ -201,9 +216,9 @@ export class Recorder {
                     continue;
                 }
                 const prev = this.previousEntry(diary, batch.from);
-                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to, ...(this.getRoster?.() || {}) }, this.ctrl.signal);
-                // 기다리는 사이 채팅이 바뀌었으면 버립니다.
-                if (this.getCtx().getCurrentChatId?.() !== chatId) break;
+                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to, ...(this.getRoster?.() || {}) }, signal);
+                // 기다리는 사이 채팅이 바뀌었거나 [중지]를 눌렀으면 버립니다(지금 연결은 호출 자체를 끊지 못하므로 결과를 버림).
+                if (this.getCtx().getCurrentChatId?.() !== chatId || signal.aborted) break;
                 const { names, ...rest } = record;
                 const entry = this.addEntry(diary, batch, rest, profileId);
                 this.onRecorded?.(diary, entry, names || []);

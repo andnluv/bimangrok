@@ -38,9 +38,24 @@ function notify(type, msg, detail) {
     globalThis.toastr?.[type]?.(body, '비망록', { timeOut: type === 'error' ? 12000 : 6000, extendedTimeOut: 4000 });
 }
 
-async function saveDiary(diary) {
-    try { await writeFile(ctx(), diary); } catch (e) { notify('error', '기억 파일 저장 실패', e?.message || e); throw e; }
-    announce();
+// 저장은 한 줄로 세웁니다. 겹친 저장이 늦게 도착해 새 내용을 덮지 않게 — 기다리는 동안 들어온 저장은 하나로 합칩니다.
+const saveQueue = new Map(); // diary → { running, again, waiters }
+function saveDiary(diary) {
+    let q = saveQueue.get(diary);
+    if (!q) { q = { running: false, again: false, waiters: [] }; saveQueue.set(diary, q); }
+    const p = new Promise((resolve, reject) => q.waiters.push({ resolve, reject }));
+    if (q.running) { q.again = true; return p; }
+    q.running = true;
+    (async () => {
+        do {
+            q.again = false;
+            const waiters = q.waiters.splice(0);
+            try { await writeFile(ctx(), diary); waiters.forEach(w => w.resolve()); announce(); }
+            catch (e) { notify('error', '기억 파일 저장 실패', e?.message || e); waiters.forEach(w => w.reject(e)); }
+        } while (q.again || q.waiters.length);
+        q.running = false; saveQueue.delete(diary);
+    })();
+    return p;
 }
 /** 다른 확장(그날의 사정 등)에 기억이 바뀌었다고 알립니다. 읽기는 globalThis.Bimangrok로. */
 function announce() {
@@ -386,7 +401,7 @@ async function count(text) {
     if (tokenCache.has(k)) return tokenCache.get(k);
     let n;
     try { n = await ctx().getTokenCountAsync(text); } catch { n = Math.ceil(text.length / 2.5); }
-    if (tokenCache.size > 4000) tokenCache.clear();
+    if (tokenCache.size > 20000) { let drop = 5000; for (const key of tokenCache.keys()) { tokenCache.delete(key); if (--drop <= 0) break; } } // 오래된 것부터
     tokenCache.set(k, n);
     return n;
 }
@@ -718,7 +733,7 @@ let trJob = null;
 const trFailed = new Set();
 /** 번역 안 된 영어 글을 서기 연결로 번역해 캐시에 넣습니다. 같은 때 여러 번 불러도 한 번만 돕니다. */
 async function translateMissing(texts, { retry = false } = {}) {
-    if (trJob) { await trJob; }
+    while (trJob) { try { await trJob; } catch { /* 앞 작업 오류는 그쪽에서 알림 */ } }
     const d = state.diary;
     if (!d) return 0;
     const todo = missingKo(d, texts).filter(t => retry || !trFailed.has(t));
@@ -929,13 +944,16 @@ Object.assign(app, {
         const c = ctx(), chat = c.chat || [];
         const p = importPlan(raw, { chatLength: chat.length, lastUser: lastUserIndex(chat), userName: c.name1 || '', turnsPerEntry: turnsPerEntry(chat) });
         if (p.error) return p;
+        p.forChat = state.chatId; p.forDiary = state.diary?.id || null;
         if (p.chatId && p.chatId !== state.chatId) p.warnings.unshift(`다른 채팅(${p.chatId})에서 내보낸 파일입니다. 메시지 번호가 이 채팅과 같아야 장이 맞습니다(같은 채팅의 복사본·분기면 괜찮음).`);
         return p;
     },
     /** opts: { replace, names, threads, world, pins, persona } */
     applyImport: async (p, opts = {}) => {
         const d = state.diary, c = ctx(), chat = c.chat || [];
-        if (!d || recorder.running) return false;
+        if (!d) return false;
+        if (p.forChat !== state.chatId || p.forDiary !== d.id) { notify('warning', '가져오기 파일을 고른 뒤 채팅이 바뀌었습니다. 이 채팅에서 파일을 다시 고르세요.'); return false; }
+        if (recorder.running || layerJob) { notify('warning', '기록·막 묶기가 끝난 뒤에 가져오세요.'); return false; }
         if (d.entries.length && !opts.replace) { notify('warning', '이미 기록이 있습니다. [기존 기록 바꾸기]를 켜야 가져옵니다.'); return false; }
         snapshot(d, p.source === 'memoria' ? 'Memoria 가져오기' : '코끼리 가져오기');
         const items = [];
@@ -966,7 +984,7 @@ Object.assign(app, {
             else names().list.push(cleanEntry(n));
         }
         if (opts.world !== false) for (const w of p.world || []) { const x = addPlot(plotOverlay(), { type: 'world', text: w, at: 0, src: 'import' }); if (x) items.push({ type: 'world', ref: x.id, text: w }); }
-        for (const t of p.looseThreads || []) addPlot(plotOverlay(), { type: 'thread', kind: 'foreshadow', text: t, at: 0, src: 'import' });
+        if (opts.threads !== false) for (const t of p.looseThreads || []) addPlot(plotOverlay(), { type: 'thread', kind: 'foreshadow', text: t, at: 0, src: 'import' });
         if (opts.pins !== false) for (const pin of p.pins || []) { const x = addPin(overlay(), resolveName(pin.name), pin.text); if (x) { x.src = 'import'; items.push({ type: 'pin', ref: x.id, text: `${pin.name}: ${pin.text.slice(0, 80)}` }); } }
         if (opts.persona !== false && p.persona && c.name1) {
             const cur = persona();
@@ -1001,15 +1019,29 @@ Object.assign(app, {
         const boundary = live.length ? Math.max(...live.map(e => e.to.i)) : -1;
         const s = state.settings;
         const sp = await storyPlan({ entries: d.entries, boundary, settings: { ...s, inject: { ...s.inject, story: true, storyBudget: s.handoff.budget } }, count, acts: d.acts || [], volumes: d.volumes || [] });
-        const story = [d.carry?.story, sp.units.map(unitBlock).join('\n\n')].filter(Boolean).join('\n\n');
+        // 이어서 인계할 때: 이번 채팅 줄거리를 먼저 넣고, 남는 예산만큼 이전 인계 줄거리를 뒤(최신)부터 붙입니다.
+        const mine = sp.units.map(unitBlock).join('\n\n');
+        let room = s.handoff.budget - (mine ? await count(mine) : 0);
+        const older = [];
+        for (const para of String(d.carry?.story || '').split(/\n{2,}/).reverse()) {
+            if (!para.trim()) continue;
+            const t = await count(para);
+            if (t > room) break;
+            room -= t; older.unshift(para);
+        }
+        const story = [older.join('\n\n'), mine].filter(Boolean).join('\n\n');
         const pack = makeCarry({ chatId: state.chatId, card: cardName(), story, built: built(), plot: builtPlot(), names: names().list, scene: sceneState(d.entries), itemsPerBond: s.bonds.itemsPerBond });
         s.carry[k] = pack; ctx().saveSettingsDebounced();
         notify('success', `인계 묶음을 만들었습니다. 같은 카드로 새 채팅을 열면 비망록 → 기록 탭에서 받을 수 있습니다.`);
         ui.render();
     },
     acceptCarry: async () => {
-        const d = state.diary, k = cardKey(), pack = k ? state.settings.carry[k] : null;
+        const d = state.diary, k = cardKey(), pack = k ? state.settings.carry[k] : null, c = ctx();
         if (!d || !pack) return;
+        if (d.entries.some(e => !e.empty)) {
+            const ok = await c.callGenericPopup(`<p>이 채팅에는 이미 기록이 ${d.entries.filter(e => !e.empty).length}개 있습니다. 이전 채팅(${escapeHtml(pack.from || '')})의 줄거리·인연록을 그 밑바탕으로 받을까요?</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '받기', cancelButton: '취소' });
+            if (ok !== 1) return;
+        }
         snapshot(d, '인계 받기');
         d.carry = structuredClone(pack);
         const items = [];
@@ -1071,6 +1103,7 @@ Object.assign(app, {
     undoLast: async () => {
         const d = state.diary, c = ctx();
         if (!d?.undo) return;
+        if (recorder.running || layerJob) { notify('warning', '기록·막 묶기가 끝난 뒤에 되돌리세요.'); return; }
         const ok = await c.callGenericPopup(`<p>「${escapeHtml(d.undo.label)}」 직전 상태로 기억 전체를 되돌릴까요? 그 뒤에 쓴 기록도 함께 사라집니다.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '되돌리기', cancelButton: '취소' });
         if (ok !== 1) return;
         const prev = JSON.parse(d.undo.data), changes = d.changes || [];

@@ -26,6 +26,11 @@ export function parsePlot(obj) {
 export function buildPlot({ entries, overlay = emptyPlot() }) {
     const list = entries.filter(e => !e.empty && !e.stale).sort((a, b) => a.from.i - b.from.i);
     const threads = new Map(), divergences = [], world = [];
+    // 덧씌움 약속·복선을 먼저 올려 둡니다 — 서기가 가져오기·인계로 들어온 항목의 id를 풀림으로 돌려줄 수 있게.
+    for (const a of overlay.added || []) {
+        if (a.type === 'divergence' || a.type === 'world') continue;
+        threads.set(a.id, { id: a.id, kind: a.kind || 'foreshadow', text: a.text, status: a.status === 'resolved' ? 'resolved' : 'open', from: a.at ?? 0, order: a.src ? -1 : Infinity, resolvedAt: null, user: true, src: a.src });
+    }
     list.forEach((e, k) => {
         const p = e.plot;
         if (!p) return;
@@ -36,7 +41,6 @@ export function buildPlot({ entries, overlay = emptyPlot() }) {
     for (const a of overlay.added || []) {
         if (a.type === 'divergence') divergences.push({ id: a.id, text: a.text, from: a.at ?? 0, user: true, src: a.src });
         else if (a.type === 'world') world.push({ id: a.id, text: a.text, from: a.at ?? 0, user: true, src: a.src });
-        else threads.set(a.id, { id: a.id, kind: a.kind || 'foreshadow', text: a.text, status: a.status === 'resolved' ? 'resolved' : 'open', from: a.at ?? 0, order: Infinity, resolvedAt: null, user: true, src: a.src });
     }
     const total = list.length;
     const apply = x => {
@@ -45,13 +49,14 @@ export function buildPlot({ entries, overlay = emptyPlot() }) {
         if (ed.hidden) return null;
         return { ...x, ...(ed.text ? { text: ed.text } : {}), ...(ed.status ? { status: ed.status } : {}), edited: true };
     };
-    const ts = [...threads.values()].map(apply).filter(Boolean).map(t => ({ ...t, age: t.order === Infinity ? 0 : total - 1 - t.order }));
+    const ts = [...threads.values()].map(apply).filter(Boolean).map(t => ({ ...t, age: t.order === Infinity ? 0 : t.order < 0 ? total : total - 1 - t.order }));
     return { threads: ts.sort((a, b) => a.from - b.from), divergences: divergences.map(apply).filter(Boolean).sort((a, b) => a.from - b.from), world: world.map(apply).filter(Boolean) };
 }
 
 /** 서기에게 보낼 열린 목록(id 포함) — 풀린 것을 id로 돌려받습니다. */
 export function plotForScribe(built) {
-    const open = built.threads.filter(t => t.status === 'open' && !t.user).slice(-30);
+    // 직접 추가한 것은 사용자 몫이라 빼고, 가져오기·인계로 들어온 것은 서기가 풀 수 있게 넣습니다.
+    const open = built.threads.filter(t => t.status === 'open' && (!t.user || t.src)).slice(-30);
     const rows = open.map(t => `${t.id} [${t.kind}] ${t.text}`);
     const dv = built.divergences.slice(-15).map(d => `- ${d.text}`);
     return [rows.length ? `Open threads:\n${rows.join('\n')}` : 'Open threads: (none)', dv.length ? `Known divergences from canon:\n${dv.join('\n')}` : ''].filter(Boolean).join('\n');
