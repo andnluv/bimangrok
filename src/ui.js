@@ -1,9 +1,10 @@
-// 비망록 창 — 요술봉 메뉴의 「비망록」으로 엽니다. 기록 / 미리보기 / 설정 세 탭.
+// 비망록 창 — 요술봉 메뉴의 「비망록」으로 엽니다. 기록 / 인연 / 상태 / 이름 / 미리보기 / 설정.
 // 툴팁(title)은 쓰지 않고, 필요한 설명은 항목 아래에 글로 둡니다.
 import { icon } from './icons.js';
 import { VERSION } from './settings.js';
 import { listProfiles, profileName } from './scribe.js';
 import { parseRules } from './clean.js';
+import { FACT_LABEL } from './bonds.js';
 
 const MENU_ID = 'bimangrok_wand_item';
 
@@ -79,9 +80,9 @@ export class DiaryWindow {
                 h('div', { class: 'bmr-title' }, icon('book', 20), h('strong', {}, '비망록'), h('span', { class: 'bmr-sub' }, `DIARY · v${VERSION}`)),
                 btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' })),
             h('nav', { class: 'bmr-tabs' },
-                ...[['records', '기록', 'list'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
+                ...[['records', '기록', 'list'], ['bonds', '인연', 'heart'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
                     h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
-            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
+            h('div', { class: 'bmr-body' }, this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab()));
         const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
         this.root.replaceChildren(win);
         const body = this.root.querySelector('.bmr-body');
@@ -154,6 +155,96 @@ export class DiaryWindow {
         return card;
     }
 
+    // ---------- 인연록 ----------
+    bondsTab() {
+        const st = this.app.status();
+        if (!st.chatId) return h('p', { class: 'bmr-empty' }, '채팅을 열면 그 채팅의 인연록이 여기에 보입니다.');
+        if (!st.ready) return h('p', { class: 'bmr-empty' }, st.message || '불러오는 중입니다.');
+        const B = this.app.bonds(), s = this.app.settings();
+        const wrap = h('div', { class: 'bmr-stack' });
+        if (!s.bonds.enabled) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, '인연록이 꺼져 있습니다. 설정 탭에서 켜면 다음 기록부터 관계 변화를 함께 받습니다.'));
+        const sc = B.scene;
+        const scene = h('section', { class: 'bmr-card' }, h('h3', {}, '지금 장면'));
+        if (!sc) scene.append(h('p', { class: 'bmr-note' }, '아직 기록이 없습니다.'));
+        else {
+            const rows = [['장소', sc.location], ['작중 시간', sc.time], ['함께 있음', sc.present.join(', ')], ['진행 중', sc.ongoing]].filter(([, v]) => v);
+            for (const [k, v] of rows) scene.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, k), h('span', {}, v)));
+            for (const t of sc.transient) scene.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, `지금 · ${t.who}`), h('span', {}, t.what)));
+            scene.append(h('p', { class: 'bmr-meta' }, `#${sc.at}까지의 기록 기준 · 「지금」 줄은 장면이 바뀌면 사라집니다`));
+        }
+        scene.append(h('p', { class: 'bmr-note' }, `인연록을 넣을 상대: ${B.present.join(', ') || '없음'}${sc?.present?.length ? '' : ' (기록에 함께 있는 인물이 없어 카드 인물로 대신함)'}`));
+        wrap.append(scene);
+
+        if (!B.bonds.length) wrap.append(h('p', { class: 'bmr-empty' }, '아직 인연록이 없습니다. v0.3부터 쓴 기록에서 관계 변화가 쌓입니다. 예전 기록은 [다시 기록]하면 채워집니다.'));
+        const others = B.bonds.map(b => b.name);
+        for (const b of B.bonds) wrap.append(this.bondCard(b, B, others));
+
+        if (B.ties.length) {
+            const ties = h('section', { class: 'bmr-card' }, h('h3', {}, '관계선'), h('p', { class: 'bmr-note' }, '유저가 아닌 인물끼리의 감정입니다. 둘 다 장면에 있을 때만 넣습니다.'));
+            for (const t of B.ties) ties.append(h('div', { class: 'bmr-field' },
+                h('div', { class: 'bmr-row' }, h('strong', {}, `${t.from} → ${t.to}`), h('span', {}, t.feeling)),
+                t.note ? h('p', { class: 'bmr-note' }, t.note) : null,
+                h('p', { class: 'bmr-meta' }, `${t.at}${t.history.length ? ` · 이전: ${t.history.map(x => x.feeling).join(' → ')}` : ''}`),
+                h('div', { class: 'bmr-actions small' }, btn('숨기기', () => this.app.hideTie(t.from, t.to), { ic: 'eyeOff' }))));
+            wrap.append(ties);
+        }
+        wrap.append(h('div', { class: 'bmr-actions' }, btn('숨긴 항목 모두 되살리기', () => this.app.restoreItems(), { ic: 'refresh' })),
+            h('p', { class: 'bmr-note' }, '숨기기와 글 고치기는 그 기록에 붙어 있어서, 해당 기록을 다시 쓰면 풀립니다. 오래 지켜야 할 것은 [못박기]로 옮기세요. 못박기는 서기가 바꾸지 못하고 기록을 다시 써도 남습니다.'));
+        return wrap;
+    }
+
+    bondCard(b, B, others) {
+        const inScene = B.present.includes(b.name);
+        const card = h('section', { class: `bmr-card${inScene ? ' bmr-here' : ''}` },
+            h('div', { class: 'bmr-entry-head' }, h('strong', {}, b.name), inScene ? h('span', { class: 'bmr-badge soft' }, '장면에 있음') : null, b.stage ? h('span', { class: 'bmr-badge' }, b.stage) : null));
+        if (b.stageHistory.length) card.append(h('p', { class: 'bmr-note' }, b.stageHistory.map(x => `${x.stage}${x.why ? ` — ${x.why}` : ''} (${x.at})`).join(' → ')));
+        const addr = [b.callsUser && `${b.name} → ${B.userName || '유저'}: 「${b.callsUser}」`, b.userCalls && `${B.userName || '유저'} → ${b.name}: 「${b.userCalls}」`].filter(Boolean);
+        if (addr.length) card.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '호칭'), h('span', {}, addr.join(' · '))));
+        if (b.addressHistory.length > 2) card.append(h('p', { class: 'bmr-meta' }, `호칭 변화: ${b.addressHistory.map(x => `${x.prev || '—'} → ${x.form} (${x.at})`).join(' · ')}`));
+
+        // 못박기
+        const pins = h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, '못박기'));
+        for (const p of b.pins) pins.append(h('div', { class: 'bmr-row' }, h('span', {}, p.text), btn('', () => this.app.removePin(p.id), { ic: 'trash', cls: 'bmr-icon-btn danger' })));
+        if (this.pinFor === b.name) {
+            const inp = h('input', { class: 'bmr-input', placeholder: '예: 둘은 정혼한 사이다 / 서로 반말' });
+            pins.append(inp, h('div', { class: 'bmr-actions small' },
+                btn('저장', () => { this.pinFor = null; this.app.addPin(b.name, inp.value); }, { ic: 'check', cls: 'primary' }),
+                btn('취소', () => { this.pinFor = null; this.render(); })));
+        } else pins.append(h('div', { class: 'bmr-actions small' }, btn('못박기 추가', () => { this.pinFor = b.name; this.render(); }, { ic: 'pin' })));
+        card.append(pins);
+
+        // 항목
+        if (b.items.length) {
+            const box = h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, `기록된 것 ${b.items.length}개`));
+            for (const it of b.items.slice().reverse()) {
+                const key = `${it.id}`;
+                if (this.editingItem === key) {
+                    const ta = h('textarea', { class: 'bmr-input', rows: '3' }); ta.value = it.text;
+                    const kb = h('input', { class: 'bmr-input', value: (it.knownBy || []).join(', '), placeholder: '아는 사람(쉼표로). 비우면 둘 다 앎' });
+                    box.append(ta, kb, h('div', { class: 'bmr-actions small' },
+                        btn('저장', () => { this.editingItem = null; this.app.editItem(it.id, { text: ta.value.trim(), knownBy: kb.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean) }); }, { ic: 'check', cls: 'primary' }),
+                        btn('취소', () => { this.editingItem = null; this.render(); })));
+                    continue;
+                }
+                box.append(h('div', { class: 'bmr-item' },
+                    h('div', {}, h('span', { class: 'bmr-badge soft' }, FACT_LABEL[it.kind] || it.kind), ' ', it.text),
+                    h('p', { class: 'bmr-meta' }, `${it.at}${it.knownBy?.length ? ` · 아는 사람: ${it.knownBy.join(', ')}` : ''}${it.edited ? ' · 직접 고침' : ''}`),
+                    h('div', { class: 'bmr-actions small' },
+                        btn('못박기', () => this.app.pinItem(b.name, it), { ic: 'pin' }),
+                        btn('고치기', () => { this.editingItem = key; this.render(); }, { ic: 'pen' }),
+                        btn('숨기기', () => this.app.hideItem(it.id), { ic: 'eyeOff' }))));
+            }
+            card.append(box);
+        }
+        if (b.lines.length) card.append(h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, '기억할 대사'), h('ul', { class: 'bmr-quotes' }, ...b.lines.map(l => h('li', {}, l.text)))));
+        if (b.scenes.length) card.append(h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, `최근 장면 이력 ${b.scenes.length}개`), ...b.scenes.map(x => h('p', { class: 'bmr-note' }, `${x.at} · ${x.text}`))));
+
+        const merge = h('select', { class: 'bmr-input' }, h('option', { value: '' }, '같은 인물과 합치기…'), ...others.filter(n => n !== b.name).map(n => h('option', { value: n }, `${n}(으)로 합치기`)));
+        card.append(h('div', { class: 'bmr-actions small' }, merge, btn('합치기', () => { if (merge.value) this.app.mergeBond(b.name, merge.value); }, { ic: 'users' })),
+            h('p', { class: 'bmr-meta' }, '합치기는 이름 명부에 「다른 표기」로 넣어서 묶습니다(이름 탭에서 되돌릴 수 있음).'));
+        return card;
+    }
+
     // ---------- 상태 ----------
     statusTab() {
         const st = this.app.status();
@@ -215,7 +306,7 @@ export class DiaryWindow {
                 vals.append(row);
             }
         }
-        vals.append(h('p', { class: 'bmr-note' }, '채팅에서도 고칠 수 있습니다. 유저 메시지에 <OOC: HP=80, 시간=3일차 밤>처럼 쓰면 그 시점부터 확정값이 바뀝니다(칸 이름은 규칙의 key나 aliases). 다락방 입력 번역을 써도 번역 전 원문을 함께 봅니다.'));
+        vals.append(h('p', { class: 'bmr-note' }, '채팅에서도 고칠 수 있습니다. 유저 메시지에 <OOC: HP=80, 시간=3일차 밤>·[ooc: …]·(OOC: …)처럼 쓰거나, 줄 맨 앞에 ooc: HP=80처럼 쓰면 그 시점부터 확정값이 바뀝니다(칸 이름은 규칙의 key나 aliases). 다락방 입력 번역을 써도 번역 전 원문을 함께 봅니다.'));
         wrap.append(vals);
         return wrap;
     }
@@ -328,6 +419,8 @@ export class DiaryWindow {
             ca.deferred ? h('p', { class: 'bmr-note' }, '상한을 넘었지만 다음 기록 확정 때 함께 숨깁니다(미적중을 한 번으로 묶기).') : null));
         if (d.status !== undefined) wrap.append(this.block('상태창 연속성', d.status, d.statusTokens, `깊이 ${d.statusDepth} · 매 턴 바뀔 수 있는 작은 블록`, d.header));
         wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+        if (d.bp) wrap.append(this.block('② 인연록', d.bp.text, d.bp.tokens, `상대 ${d.bp.present.join(', ') || '없음'} · ① 바로 아래 같은 덩어리`, d.header));
+        wrap.append(this.block('③ 마지막 장면 상태', d.scene, d.sceneTokens, `깊이 ${this.app.settings().inject.sceneDepth} · 기록이 확정될 때만 바뀜`, d.header));
         return wrap;
     }
     block(title, text, tokens, sub, header) {
@@ -426,7 +519,18 @@ export class DiaryWindow {
                     field(l, sel(s.status.policy[k], v => { s.status.policy[k] = v; }, [['correct', '정정 지시 (직전값으로 이어 쓰게)'], ['note', '참고만 (직전값을 함께 넣음)'], ['off', '감시 안 함']]))),
                 field('급변 기준 (%)', numInput(Math.round(s.status.jumpRatio * 100), v => { s.status.jumpRatio = Math.max(1, Number(v) || 50) / 100; }, { min: 1, max: 1000, step: 5 }),
                     '직전값(또는 80/100의 100 같은 최대치) 대비 이 비율보다 크게 바뀌면 급변으로 봅니다. 참고만으로 둔 종류는 다음 상태창이 같은 새 값을 다시 쓰면 정상으로 인정합니다.')),
+            section('인연록',
+                check(s.bonds.enabled, '인연록 켜기 (서기가 관계 변화·관계선·장면의 일시 상태를 함께 기록)', v => { s.bonds.enabled = v; }),
+                check(s.bonds.inject, '② 장면에 있는 상대의 인연록 넣기 (① 바로 아래)', v => { s.bonds.inject = v; }),
+                check(s.bonds.filterKnowledge, '인지 범위 거르기 (아는 사람이 장면에 없으면 그 항목은 넣지 않음)', v => { s.bonds.filterKnowledge = v; }),
+                field('상대마다 항목 수', numInput(s.bonds.itemsPerBond, v => { s.bonds.itemsPerBond = Number(v) || 12; }, { min: 1, max: 60 })),
+                field('최근 장면 이력 개수', numInput(s.bonds.sceneHistory, v => { s.bonds.sceneHistory = Math.max(0, Number(v) || 0); }, { min: 0, max: 10 }),
+                    '관계별로 최근 친밀한 장면의 행위·자세를 이만큼 넣어 같은 것을 되풀이하지 않게 합니다. 0이면 넣지 않습니다.'),
+                field('② 최대 토큰', numInput(s.bonds.budget, v => { s.bonds.budget = Number(v) || 3000; }, { min: 300, max: 30000, step: 100 }),
+                    '넘치면 항목 수를 줄이고, 그래도 넘치면 장면 이력과 대사를 줄입니다. 못박기는 항상 넣습니다.')),
             section('주입',
+                check(s.inject.scene, '③ 마지막 장면 상태 넣기 (장소·시간·함께 있는 인물·일시 상태)', v => { s.inject.scene = v; }),
+                field('③ 깊이', numInput(s.inject.sceneDepth, v => { s.inject.sceneDepth = Number(v) || 0; }, { min: 0, max: 50 }), '기록이 확정될 때만 바뀌는 작은 블록입니다.'),
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),
                     '넘치면 오래된 기록부터 뺍니다. 막·권 요약으로 압축하는 기능은 v0.5에서 들어옵니다.'),

@@ -1,6 +1,7 @@
 // 기억 본체 저장 — 채팅 파일 밖, 사용자 파일 폴더(data/<사용자>/user/files)에 채팅마다 JSON 하나.
 // 채팅에는 chat_metadata.bimangrok = { id, chat } 만 남깁니다(채팅 파일이 커지지 않게).
 import { KEY } from './settings.js';
+import { emptyBonds } from './bonds.js';
 
 export const FORMAT = 'bimangrok/1';
 
@@ -15,7 +16,7 @@ function toBase64(str) {
 }
 
 export function emptyDiary(id, chatId) {
-    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] } };
+    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds() };
 }
 
 export async function readFile(ctx, id) {
@@ -26,6 +27,7 @@ export async function readFile(ctx, id) {
     if (!data || data.format !== FORMAT || !Array.isArray(data.entries)) throw new Error('기억 파일 형식이 맞지 않습니다');
     data.status ||= { accepts: [], manual: [] };
     data.names ||= { list: [], pending: [], ignored: [] };
+    data.bonds = { ...emptyBonds(), ...(data.bonds || {}) };
     return data;
 }
 

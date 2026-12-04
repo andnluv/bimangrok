@@ -122,15 +122,30 @@ export function numberJump(a, b, ratio) {
 
 // ---------- OOC 정정 ----------
 const OOC = /[<(\[（【]\s*OOC\s*[:：]\s*([\s\S]*?)\s*[>)\]）】]/gi;
+// 괄호를 닫지 않았거나 괄호 없이 줄 맨 앞에서 ooc:로 시작하는 줄 — 그 줄 끝까지
+const OOC_LINE = /^[ \t]*[<(\[（【]?[ \t]*OOC[ \t]*[:：][ \t]*(.*)$/gim;
+/** 유저 글에서 OOC 메모 본문들을 꺼냅니다(괄호형 → 줄 맨 앞 ooc: 줄). */
+export function oocBodies(text) {
+    const s = String(text ?? ''), out = [];
+    let m;
+    OOC.lastIndex = 0;
+    while ((m = OOC.exec(s))) out.push(m[1]);
+    const rest = s.replace(OOC, '');
+    OOC_LINE.lastIndex = 0;
+    while ((m = OOC_LINE.exec(rest))) out.push(m[1]);
+    return out;
+}
+/** OOC 메모를 뺀 글(서기에게 보낼 때) */
+export function stripOOC(text) {
+    return String(text ?? '').replace(OOC, '').replace(OOC_LINE, '');
+}
 /** 유저 글의 OOC에서 칸=값 정정을 읽습니다. 규칙에 있는 칸만. */
 export function parseCorrections(text, rule) {
     const fields = allFields(rule);
     if (!fields.length) return {};
     const out = {};
-    let m;
-    OOC.lastIndex = 0;
-    while ((m = OOC.exec(String(text ?? '')))) {
-        for (const piece of m[1].split(/[,，、;；\n]/)) {
+    for (const body of oocBodies(text)) {
+        for (const piece of body.split(/[,，、;；\n]/)) {
             const pm = piece.match(/^\s*([^=:：]{1,24}?)\s*(?:=|:|：|→|->)\s*(.+?)\s*$/);
             if (!pm) continue;
             const k = normKey(pm[1]);

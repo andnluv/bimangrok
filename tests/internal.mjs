@@ -41,7 +41,7 @@ ok(parseRecord(JSON.stringify(rec)).state.continues === false, 'continues false 
 console.log('[settings]');
 ok(normalize({ keep: { tokens: '' } }).keep.tokens === null, '원문 유지 빈칸 = null');
 ok(normalize({ keep: { tokens: 500 } }).keep.tokens === 1000, '원문 유지 최소 1000');
-ok(normalize({ inject: { scene: true } }).inject.scene === false, '③ v0.1 꺼짐 고정');
+ok(normalize({}).inject.scene === true && normalize({ inject: { scene: false } }).inject.scene === false, '③ 기본 켜짐·끌 수 있음');
 ok(normalize(undefined).enabled === true, '기본값');
 
 console.log('[preset/lang]');
@@ -457,6 +457,128 @@ console.log('[v0.2 통합 — 원문 입력·이름 제안·상태창 주입]');
     const e0 = env.diary().entries.length;
     S.status.rules['char:kai.png'].blocks[0].fields = []; await env.emit('me'); await sleep(800);
     ok(!env.diary().entries.some(e => e.stale) && env.diary().entries.length === e0, '상태창 규칙 변경이 기록 지문에 영향 없음');
+}
+
+// ---------- v0.3 ----------
+console.log('[v0.3 인연록 — 순수 함수]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const { parseRecord: pr2 } = await import(R + '/src/scribe.js');
+    const raw = { title: 'T', summary: 'S', quotes: ['子龍: 약속하지.'], state: { location: '객잔', present: ['子龍', '張遼'], continues: true, transient: [{ who: '子龍', what: 'left arm bandaged' }, { who: '', what: 'x' }] },
+        bonds: [{ with: '子龍', stage: 'mutual crush', stage_why: 'held hands', calls_user: '청하', facts: [{ kind: 'promise', text: 'Will meet at the river at dawn', known_by: [] }, { kind: 'secret', text: 'User is a Seomun heir', known_by: ['子龍'] }, { kind: 'weird', text: 'k' }], intimacy: '' }, { with: '' }],
+        ties: [{ from: '張遼', to: '子龍', feeling: 'jealous of', note: 'saw them' }, { from: 'a', to: 'b' }] };
+    const r = pr2(JSON.stringify(raw));
+    ok(r.bonds.length === 1 && r.bonds[0].facts.length === 3 && r.bonds[0].facts[2].kind === 'fact', '서기 bonds 읽기·종류 정리');
+    ok(r.ties.length === 1 && r.state.transient.length === 1, '관계선·일시 상태 읽기');
+    const mk = (id, from, to, rec, extra = {}) => ({ id, from: { i: from }, to: { i: to }, ...rec, ...extra });
+    const e1 = mk('e1', 0, 9, r);
+    const e2 = mk('e2', 10, 19, pr2(JSON.stringify({ title: 'T2', summary: 'S2', state: { location: '객잔', present: ['子龍'], continues: false }, bonds: [{ with: '자룡', stage: 'lovers', stage_why: 'confessed', user_calls: '子龍 오라버니', facts: [{ kind: 'first', text: 'First kiss on the roof' }], intimacy: 'kissed against the wall' }] })));
+    const resolve = n => (n === '자룡' ? '子龍' : n);
+    let b = Bd.buildBonds({ entries: [e2, e1], resolve, userName: '청하' });
+    const zl = b.bonds.find(x => x.name === '子龍');
+    ok(zl && zl.stage === 'lovers' && zl.stageHistory.length === 2 && zl.stageHistory[1].from === 'mutual crush', '관계 단계와 이력(기록 순서)', JSON.stringify(zl?.stageHistory));
+    ok(zl.items.length === 4 && zl.callsUser === '청하' && zl.userCalls === '子龍 오라버니', '항목·호칭 접기(명부로 표기 합침)');
+    ok(zl.lines.length === 1 && zl.scenes.length === 1, '기억할 대사·최근 장면 이력');
+    ok(b.ties[0]?.feeling === 'jealous of', '관계선');
+    b = Bd.buildBonds({ entries: [{ ...e2, stale: true }, e1], resolve });
+    ok(b.bonds[0].stage === 'mutual crush' && b.bonds[0].items.length === 3, '낡은 기록은 인연록에서 빠짐');
+    // 장면 상태
+    let sc = Bd.sceneState([e1]);
+    ok(sc.transient.length === 1 && sc.transient[0].what.includes('bandaged'), '같은 장면의 일시 상태');
+    const e3 = mk('e3', 20, 29, pr2(JSON.stringify({ title: 'T3', summary: 'S3', state: { location: '강가', present: ['子龍'], continues: true } })));
+    sc = Bd.sceneState([e1, e2, e3]);
+    ok(sc.location === '강가' && sc.transient.length === 0, '장면이 끝나면 일시 상태 만료');
+    const e1b = mk('e1b', 10, 19, pr2(JSON.stringify({ title: 'x', summary: 'y', state: { location: '객잔', present: ['子龍'], continues: true } })));
+    ok(Bd.sceneState([e1, e1b]).transient.length === 1, '장면이 이어지면 일시 상태 유지');
+    ok(Bd.sceneText(Bd.sceneState([e1])).includes('Now (子龍): left arm bandaged'), '③ 장면 상태 글');
+    // 인지 범위
+    const set = { bonds: { itemsPerBond: 12, filterKnowledge: true } };
+    b = Bd.buildBonds({ entries: [e1, e2], resolve, userName: '청하' });
+    let txt = Bd.bondsText({ built: b, present: ['子龍', '張遼'], userName: '청하', settings: set });
+    ok(txt.includes('Seomun heir (known only to: 子龍)') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
+    ok(txt.includes('## Between them') && txt.includes('張遼 → 子龍: jealous of'), '관계선은 둘 다 있을 때');
+    ok(txt.includes('Recent intimate scenes'), '장면 이력 주입');
+    const kOnly = Bd.buildBonds({ entries: [mk('k', 0, 1, pr2(JSON.stringify({ title: 'k', summary: 'k', bonds: [{ with: '張遼', facts: [{ kind: 'secret', text: 'Zhang knows of the plot', known_by: ['노숙'] }] }] })))], resolve });
+    txt = Bd.bondsText({ built: kOnly, present: ['張遼'], userName: '청하', settings: set });
+    ok(!txt.includes('plot'), '아는 사람이 장면에 없으면 뺌');
+    ok(Bd.bondsText({ built: kOnly, present: ['張遼'], userName: '청하', settings: { bonds: { itemsPerBond: 12, filterKnowledge: false } } }).includes('plot (known only to: 노숙)'), '거르기 끄면 표시만');
+    // 못박기·손질
+    const ov = Bd.emptyBonds();
+    Bd.addPin(ov, '子龍', '둘은 정혼한 사이');
+    Bd.editItem(ov, `e1:0:0`, { hidden: true });
+    Bd.editItem(ov, `e1:0:1`, { knownBy: [] , text: 'User is heir (now public)' });
+    b = Bd.buildBonds({ entries: [e1], overlay: ov, resolve });
+    txt = Bd.bondsText({ built: b, present: ['子龍'], userName: '청하', settings: set });
+    ok(txt.includes('Fixed (set by user, never contradict): 둘은 정혼한 사이') && !txt.includes('river') && txt.includes('now public') && !txt.includes('known only'), '못박기·숨김·고친 글·인지 범위 변경', txt);
+    ok(Bd.ledgerForScribe(b).includes('FIXED: 둘은 정혼한 사이'), '서기용 인연록에 못박기');
+    const pinOnly = Bd.buildBonds({ entries: [], overlay: { pins: { '노숙': [{ id: 'x', name: '魯肅', text: 'old friend' }] }, edits: {}, ties: {} } });
+    ok(pinOnly.bonds[0]?.name === '魯肅', '못박기만 있는 상대도 보임');
+    ok(Bd.presentNames({ present: ['청하'] }, x => x, '청하', ['Kai']).join() === 'Kai', '장면에 유저뿐이면 카드 인물로 대신');
+}
+
+console.log('[v0.3 OOC 형식]');
+{
+    const St = await import(R + '/src/status.js');
+    const rule = { blocks: [{ fields: [{ key: 'HP' }, { key: '시간' }] }] };
+    const pc = t => JSON.stringify(St.parseCorrections(t, rule));
+    ok(pc('[ooc: HP=80]') === '{"HP":"80"}' && pc('(OOC：HP=80)') === '{"HP":"80"}', '괄호형');
+    ok(pc('ooc: HP=80, 시간=3일차 밤\n본문') === '{"HP":"80","시간":"3일차 밤"}', '줄 맨 앞 ooc:');
+    ok(pc('[OOC: HP=70') === '{"HP":"70"}', '닫지 않은 괄호도 줄 끝까지');
+    ok(pc('그는 ooc: HP=1 이라고 말했다') === '{}', '본문 중간 ooc:는 안 읽음');
+    ok(pc('본문\n  OOC: HP=60') === '{"HP":"60"}', '여러 줄 중 맨 앞 ooc 줄');
+    ok(St.stripOOC('[ooc: HP=80] 본문\nooc: 시간=밤\n끝').replace(/\s+/g, ' ').trim() === '본문 끝', '서기용 글에서 OOC 제거');
+}
+
+console.log('[v0.3 인연록 — 통합]');
+{
+    const env = makeEnv();
+    env.ctx.name1 = '수현'; env.ctx.name2 = 'Kai';
+    let k = 0;
+    env.scribe = (pid, m) => {
+        k++;
+        const rec = { title: `P${m[1]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: ['Kai: 레리야, 기다려.'], state: { location: 'roof', present: ['Kai', '수현'], continues: true, transient: [{ who: 'Kai', what: 'shirt soaked' }] },
+            bonds: [{ with: 'Kai', stage: k === 1 ? 'friends' : 'lovers', calls_user: '레리', facts: [{ kind: 'promise', text: `Promise ${k}`, known_by: [] }, { kind: 'secret', text: `Secret ${k}`, known_by: ['Mira'] }], intimacy: k > 1 ? `scene ${k}` : '' }, { with: '수현', stage: 'x' }] };
+        return { content: JSON.stringify(rec) };
+    };
+    const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('ms'); await waitIdle();
+    const d = env.diary();
+    ok(d.entries.length >= 2 && d.entries[0].bonds?.[0]?.with === 'Kai' && d.entries[0].state.transient.length === 1, '기록에 인연 변화·일시 상태 저장');
+    ok(env.calls[0].user.includes('[User character] 수현') && env.calls[0].user.includes('Include "bonds" and "ties"'), '서기에게 유저 이름·인연 요청');
+    ok(env.calls[1].user.includes('[Relationship ledger') && env.calls[1].user.includes('Kai — stage: friends'), '다음 기록에 지금 인연록 전달', env.calls[1].user.slice(0, 400));
+    await env.gen();
+    const v = env.prompts.bimangrok_story?.v || '';
+    ok(v.includes('<relationships with="수현">') && v.includes('Stage: lovers') && v.includes('Kai calls 수현 "레리"'), '② 인연록 주입(원문 유지 미설정이어도)', v.slice(0, 300));
+    ok(!v.includes('Secret') && v.includes('Promise'), '인지 범위: Mira가 없으면 비밀 뺌');
+    ok(!v.includes('## 수현'), '유저 자신은 인연록 상대가 아님');
+    const sv = env.prompts.bimangrok_scene;
+    ok(sv?.v?.includes('Now (Kai): shirt soaked') && sv.d === 2, '③ 장면 상태 주입(깊이 2)');
+    // 같은 판이면 같은 문자열
+    await env.gen();
+    ok(env.prompts.bimangrok_story.v === v, '판이 같으면 ② 문자열 그대로(캐시)');
+    // 못박기 → 판 바뀜, 서기에게 FIXED
+    S.keep.tokens = null;
+    env.chat.push({ name: 'Kai', is_user: false, is_system: false, send_date: 'x1', mes: 'more ' + 'w '.repeat(2000) }, { name: '수현', is_user: true, is_system: false, send_date: 'x2', mes: 'ok' });
+    // 창 동작은 app을 통해 — ui 없이 직접 overlay 수정으로 대신
+    const dd = env.diary();
+    dd.bonds.pins = { kai: [{ id: 'p1', name: 'Kai', text: 'They are secretly engaged' }] };
+    env.files.set(`bimangrok-${dd.id}.json`, JSON.stringify(dd));
+    await env.emit('cc'); await sleep(50);
+    await env.gen();
+    ok(env.prompts.bimangrok_story.v.includes('They are secretly engaged'), '못박기 주입');
+    const before = env.calls.length;
+    await env.emit('ms'); await waitIdle();
+    ok(env.calls.length > before && env.calls.at(-1).user.includes('FIXED: They are secretly engaged'), '서기에게 못박기 전달');
+    // 기록 하나 지우면 인연록도 되돌아감
+    const d2 = env.diary(); d2.entries = d2.entries.slice(0, 1); d2.rev = (d2.rev || 0) + 1;
+    env.files.set(`bimangrok-${d2.id}.json`, JSON.stringify(d2));
+    await env.emit('cc'); await sleep(50);
+    await env.gen();
+    ok(env.prompts.bimangrok_story.v.includes('Stage: friends') && !env.prompts.bimangrok_story.v.includes('Recent intimate'), '기록을 지우면 인연록도 따라감');
+    // 끄기
+    S.bonds.inject = false; S.inject.scene = false;
+    await env.gen();
+    ok(!(env.prompts.bimangrok_story?.v || '').includes('<relationships') && !env.prompts.bimangrok_scene?.v, '② ③ 끄기');
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);

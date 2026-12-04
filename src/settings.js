@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -27,6 +27,14 @@ export const DEFAULTS = Object.freeze({
         rules: {},              // { 카드키: 규칙 }
     },
     names: { propose: true },   // D. 서기가 새 이름·표기를 제안
+    bonds: {
+        enabled: true,          // B. 인연록 — 서기에게 관계 변화를 함께 받음
+        inject: true,           // ② 장면에 있는 상대의 인연록을 ① 아래에 붙여 넣음
+        filterKnowledge: true,  // 인지 범위: 아는 사람이 정해진 항목은 장면에 그 사람이 있을 때만
+        itemsPerBond: 12,       // 상대마다 넣을 최근 항목 수
+        sceneHistory: 3,        // 관계별 최근 장면 이력 개수(0이면 넣지 않음)
+        budget: 3000,           // ② 최대 토큰(넘으면 최근에 나온 상대부터 남김)
+    },
     keep: {
         tokens: null,           // 원문 유지 범위(토큰). 비어 있으면 원문을 빼지 않음
         paused: false,          // 숨김 멈춤(숨김 모두 풀기). 다시 켜기 전까지 숨기지 않음
@@ -35,7 +43,7 @@ export const DEFAULTS = Object.freeze({
     inject: {
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
         storyBudget: 6000,      // ① 최대 토큰
-        scene: false,           // ③ 마지막 장면 상태 — v0.3에서 장면 상태를 따로 갱신할 때 켭니다(v0.1에서는 항상 꺼짐)
+        scene: true,            // ③ 마지막 장면 상태 + 이 장면 동안의 일시 상태(장면이 바뀌면 만료)
         sceneDepth: 2,
         headerLang: 'auto',     // auto | ko | ja | zh | en
     },
@@ -63,10 +71,14 @@ export function normalize(raw) {
         },
         status: normStatus(r.status),
         names: { propose: r.names?.propose !== false },
+        bonds: {
+            enabled: r.bonds?.enabled !== false, inject: r.bonds?.inject !== false, filterKnowledge: r.bonds?.filterKnowledge !== false,
+            itemsPerBond: num(r.bonds?.itemsPerBond, 1, 60, 12), sceneHistory: num(r.bonds?.sceneHistory, 0, 10, 3), budget: num(r.bonds?.budget, 300, 30000, 3000),
+        },
         keep: { paused: r.keep?.paused === true, slackTokens: r.keep?.slackTokens == null || r.keep?.slackTokens === '' || !Number.isFinite(Number(r.keep?.slackTokens)) ? null : num(r.keep.slackTokens, 0, 500000, null), tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {
             story: I.story !== false, storyBudget: num(I.storyBudget, 500, 100000, 6000),
-            scene: false, sceneDepth: num(I.sceneDepth, 0, 50, 2),
+            scene: I.scene !== false, sceneDepth: num(I.sceneDepth, 0, 50, 2),
             headerLang: ['auto', 'ko', 'ja', 'zh', 'en'].includes(I.headerLang) ? I.headerLang : 'auto',
         },
         ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper' },
