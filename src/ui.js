@@ -100,7 +100,7 @@ export class DiaryWindow {
         }
         if (s.keep.paused) actions.append(btn('숨김 다시 켜기', () => this.app.resumeHiding(), { ic: 'eye' }));
         else if (st.hidden) actions.append(btn('숨김 모두 풀기', () => this.app.pauseHiding(), { ic: 'eye', cls: 'danger' }));
-        card.append(actions, h('p', { class: 'bmr-note' }, '[지금 기록]은 덜 찬 묶음까지 마지막 유저 메시지 앞까지 기록합니다. [밀린 기록 모두]는 꽉 찬 묶음만 차례로 기록합니다.'));
+        card.append(actions, h('p', { class: 'bmr-note' }, '[지금 기록]은 덜 찬 장까지 마지막 유저 메시지 앞까지 기록합니다. [밀린 기록 모두]는 다 찬 장만 차례로 기록합니다.'));
         wrap.append(card);
 
         const list = this.app.diary()?.entries || [];
@@ -249,17 +249,17 @@ export class DiaryWindow {
                 field('온도', numInput(s.scribe.temperature, v => { s.scribe.temperature = Number(v); }, { min: 0, max: 2, step: 0.05 })),
                 check(s.scribe.reasoningOff, '추론 끄기 (프로필 호출 때 추론 내용을 요청하지 않음)', v => { s.scribe.reasoningOff = v; })),
             section('기록',
-                field('묶음 크기 (토큰)', numInput(s.record.batchTokens, v => { s.record.batchTokens = Number(v) || 6000; }, { min: 1000, max: 40000, step: 500 }),
+                field('한 장 분량 (토큰)', numInput(s.record.batchTokens, v => { s.record.batchTokens = Number(v) || 6000; }, { min: 1000, max: 40000, step: 500 }),
                     '아직 기록 안 된 원문이 이만큼 쌓이면, 다음 유저 입력을 보낼 때 장면 기록 하나를 씁니다. 리롤이 끝난 응답만 기록합니다.'),
-                field('자동 기록 한도 (묶음 수)', numInput(s.record.autoLimitBatches, v => { s.record.autoLimitBatches = Number(v) || 3; }, { min: 1, max: 50 }),
-                    '밀린 양이 이 묶음 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 서기 호출이 몰리지 않게).'),
+                field('자동 기록 한도 (장 수)', numInput(s.record.autoLimitBatches, v => { s.record.autoLimitBatches = Number(v) || 3; }, { min: 1, max: 50 }),
+                    '밀린 양이 이 장 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 서기 호출이 몰리지 않게).'),
                 check(s.record.stripCodeBlocks, '``` 코드 블록 빼고 기록 (상태창을 코드 블록에 넣는 카드용)', v => { s.record.stripCodeBlocks = v; }),
                 field('추가로 뺄 부분 (정규식, 한 줄에 하나)', rules,
                     ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),
             section('원문 유지',
                 field('원문 유지 범위 (토큰)', numInput(s.keep.tokens, v => { s.keep.tokens = v === '' ? null : Math.max(1000, Math.round(Number(v)) || 0) || null; }, { min: 1000, max: 1000000, step: 1000, placeholder: '비워 두면 원문을 빼지 않음' }),
                     '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.'),
-                field('숨김 여유폭 (토큰)', numInput(s.keep.slackTokens, v => { s.keep.slackTokens = v === '' ? null : Math.max(0, Math.round(Number(v)) || 0); }, { min: 0, max: 500000, step: 1000, placeholder: `비우면 묶음 2개 (${(s.record.batchTokens * 2).toLocaleString()})` }),
+                field('숨김 여유폭 (토큰)', numInput(s.keep.slackTokens, v => { s.keep.slackTokens = v === '' ? null : Math.max(0, Math.round(Number(v)) || 0); }, { min: 0, max: 500000, step: 1000, placeholder: `비우면 두 장 분량 (${(s.record.batchTokens * 2).toLocaleString()})` }),
                     '남은 원문이 원문 유지 범위를 넘을 때만, (범위 − 여유폭)까지 한 번에 숨깁니다. 매 턴 조금씩 숨기면 대화 기록 전체가 매번 캐시 미적중이 되기 때문입니다. 경계는 새 기록이 확정된 생성에서만 옮깁니다.')),
             section('주입',
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),

@@ -302,7 +302,7 @@ console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
     await env.emit('ms'); await waitIdle();
     S.keep.tokens = 3000; await env.gen();
     const { keepLow } = await import(R + '/src/inject.js');
-    ok(keepLow(S) === 1500, '하한 = max(상한/2, 상한 − 묶음 2개)', `${keepLow(S)}`);
+    ok(keepLow(S) === 1500, '하한 = max(상한/2, 상한 − 두 장 분량)', `${keepLow(S)}`);
     let prevHidden = env.hidden().join(','), prevStory = env.prompts.bimangrok_story?.v, prevEntries = env.diary().entries.length;
     let turns = 0, hideMoves = 0, storyChanges = 0, mismatch = 0, recordTurnsWithoutMove = 0, maxVisible = 0;
     for (let k = 0; k < 16; k++) {
@@ -325,7 +325,7 @@ console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
     ok(mismatch === 0, '숨김과 블록 변경이 같은 생성(기록 확정만으로는 프롬프트 불변)', `${mismatch}`);
     ok(recordTurnsWithoutMove > 0, '기록이 확정돼도 경계가 그대로면 블록 그대로', `${recordTurnsWithoutMove}`);
     ok(storyChanges === hideMoves, '블록은 경계가 움직일 때만 바뀜(바이트 동일)', `${storyChanges}/${hideMoves}`);
-    ok(maxVisible < 3000 + 1500 * 2, '보이는 원문이 상한 + 묶음 2개를 넘지 않음', `${maxVisible}`);
+    ok(maxVisible < 3000 + 1500 * 2, '보이는 원문이 상한 + 두 장 분량를 넘지 않음', `${maxVisible}`);
     // 머리말 언어가 매 턴 바뀌지 않음: 유저가 영어로 써도 같은 판에서는 그대로
     S.inject.headerLang = 'auto'; env.ctx.chatCompletionSettings.prompt_order[0].order = [];
     const before = env.prompts.bimangrok_story?.v;

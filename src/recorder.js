@@ -118,7 +118,7 @@ export class Recorder {
     }
 
     /**
-     * 다음에 기록할 묶음. 가장 앞의 빈 곳부터, 묶음 크기만큼(끝은 되도록 캐릭터 응답에서) 자릅니다.
+     * 다음에 기록할 한 장. 가장 앞의 빈 곳부터, 한 장 분량만큼(끝은 되도록 캐릭터 응답에서) 자릅니다.
      * @returns {Promise<null | {from:number,to:number,lines:string[],tokens:number,full:boolean}>}
      */
     async nextBatch(diary) {
@@ -132,7 +132,7 @@ export class Recorder {
         for (let i = start; i < limit; i++) {
             const m = chat[i];
             if (!isStory(m)) continue;
-            if (covered[i]) { full = true; break; } // 뒤가 이미 기록된 빈틈은 묶음이 덜 차도 채웁니다
+            if (covered[i]) { full = true; break; } // 뒤가 이미 기록된 빈틈은 장이 덜 차도 채웁니다
             const t = this.text(m, rules);
             end = i;
             if (t) { lines.push(`#${i} ${m.name || (m.is_user ? 'User' : 'Character')}: ${t}`); tokens += await this.tokens(t); }
@@ -153,7 +153,7 @@ export class Recorder {
     /**
      * 대기열 실행.
      * @param {object} diary
-     * @param {{force?:boolean, max?:number}} opt force: 묶음이 덜 찼어도 확정 범위 끝까지 기록
+     * @param {{force?:boolean, max?:number}} opt force: 장이 덜 찼어도 확정 범위 끝까지 기록
      */
     async run(diary, { force = false, max = Infinity } = {}) {
         if (this.running) return 0;

@@ -239,11 +239,11 @@ const app = {
         if (!state.diary || recorder.running) return;
         if (all) {
             const c = ctx(), p = await recorder.pending(state.diary), size = state.settings.record.batchTokens;
-            if (p.tokens < size) { notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.'); return; }
+            if (p.tokens < size) { notify('info', '다 찬 장이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.'); return; }
             const calls = Math.floor(p.tokens / size);
             const html = `<h3>밀린 기록 시작</h3>
 <p>아직 기록 안 된 메시지 <b>${p.count.toLocaleString()}개</b>, 약 <b>${p.tokens.toLocaleString()}토큰</b>(어림)입니다.</p>
-<p>묶음 ${size.toLocaleString()}토큰 기준으로 서기를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 서기: ${escapeHtml(profileName(c, state.settings.scribe.profileId))}</p>
+<p>한 장 ${size.toLocaleString()}토큰 기준으로 서기를 약 <b>${calls.toLocaleString()}회</b> 부릅니다. 서기: ${escapeHtml(profileName(c, state.settings.scribe.profileId))}</p>
 <p>도중에 [중지]로 멈출 수 있고, 멈춘 곳부터 다시 이어 씁니다.</p>`;
             const r = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: '시작', cancelButton: '취소' });
             if (r !== 1) return;
@@ -253,7 +253,7 @@ const app = {
         else if (!recorder.running && !recorder.lastError) {
             const p = await recorder.pending(state.diary);
             if (!p.count) notify('info', '기록할 메시지가 없습니다. 마지막 유저 메시지 앞까지만 기록합니다.');
-            else if (!force) notify('info', '꽉 찬 묶음이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.');
+            else if (!force) notify('info', '다 찬 장이 없습니다. 덜 찬 부분까지 쓰려면 [지금 기록]을 누르세요.');
         }
         refreshPending();
     },
