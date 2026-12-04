@@ -211,6 +211,7 @@ export class Recorder {
         // 이 범위와 겹치는 낡은 기록은 새 기록으로 바꿉니다.
         diary.entries = diary.entries.filter(e => !(e.stale && e.from.i <= batch.to && e.to.i >= batch.from));
         diary.entries.push(entry);
+        diary.rev = (diary.rev || 0) + 1; // 기억 판 번호 — 주입 블록은 이 값이 바뀔 때만 다시 만듭니다
         diary.entries.sort((a, b) => a.from.i - b.from.i);
         return entry;
     }

@@ -296,6 +296,47 @@ console.log('[S11 큰 채팅 성능]');
     ok(genT < 1500, '생성 시작 처리 1.5초 안', `${genT}ms`);
 }
 
+console.log('[S12 캐시 친화: 여유폭·고정 블록·같은 생성]');
+{
+    const env = makeEnv({ n: 40 }); const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('ms'); await waitIdle();
+    S.keep.tokens = 3000; await env.gen();
+    const { keepLow } = await import(R + '/src/inject.js');
+    ok(keepLow(S) === 1500, '하한 = max(상한/2, 상한 − 묶음 2개)', `${keepLow(S)}`);
+    let prevHidden = env.hidden().join(','), prevStory = env.prompts.bimangrok_story?.v, prevEntries = env.diary().entries.length;
+    let turns = 0, hideMoves = 0, storyChanges = 0, mismatch = 0, recordTurnsWithoutMove = 0, maxVisible = 0;
+    for (let k = 0; k < 16; k++) {
+        const i = env.chat.length;
+        env.chat.push({ name: 'Kai', is_user: false, is_system: false, send_date: 'd' + i, mes: `Kai #${i} ${'word '.repeat(300)}` });
+        env.chat.push({ name: '수현', is_user: true, is_system: false, send_date: 'd' + (i + 1), mes: `나 #${i + 1} ${'말 '.repeat(100)}` });
+        await env.emit('ms'); await waitIdle();
+        const core = await env.gen(); turns++;
+        const hid = env.hidden().join(','), story = env.prompts.bimangrok_story?.v, ent = env.diary().entries.length;
+        const vis = core.reduce((a, m) => a + Math.ceil(String(m.mes).length / 4), 0);
+        maxVisible = Math.max(maxVisible, vis);
+        const moved = hid !== prevHidden, changed = story !== prevStory, recorded = ent !== prevEntries;
+        if (moved) hideMoves++;
+        if (changed) storyChanges++;
+        if (moved !== changed) mismatch++;           // 숨김과 블록 변경은 같은 생성에서만
+        if (recorded && !moved) recordTurnsWithoutMove++;
+        prevHidden = hid; prevStory = story; prevEntries = ent;
+    }
+    ok(hideMoves > 0 && hideMoves < turns / 2, '경계는 상한을 넘을 때만 움직임', `${hideMoves}/${turns}`);
+    ok(mismatch === 0, '숨김과 블록 변경이 같은 생성(기록 확정만으로는 프롬프트 불변)', `${mismatch}`);
+    ok(recordTurnsWithoutMove > 0, '기록이 확정돼도 경계가 그대로면 블록 그대로', `${recordTurnsWithoutMove}`);
+    ok(storyChanges === hideMoves, '블록은 경계가 움직일 때만 바뀜(바이트 동일)', `${storyChanges}/${hideMoves}`);
+    ok(maxVisible < 3000 + 1500 * 2, '보이는 원문이 상한 + 묶음 2개를 넘지 않음', `${maxVisible}`);
+    // 머리말 언어가 매 턴 바뀌지 않음: 유저가 영어로 써도 같은 판에서는 그대로
+    S.inject.headerLang = 'auto'; env.ctx.chatCompletionSettings.prompt_order[0].order = [];
+    const before = env.prompts.bimangrok_story?.v;
+    env.chat.push({ name: '수현', is_user: true, is_system: false, send_date: 'dx', mes: 'I nod and walk away from the gate slowly, saying nothing more.' });
+    await env.gen();
+    ok(env.prompts.bimangrok_story?.v === before, '같은 판에서는 머리말 언어도 고정');
+    // 범위를 크게 키우면 다시 계산(풂)
+    const h0 = env.hidden().length; S.keep.tokens = 9000; await env.gen();
+    ok(env.hidden().length < h0, '범위를 키우면 그만큼 풂', `${h0}->${env.hidden().length}`);
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);
