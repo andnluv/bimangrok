@@ -11,6 +11,7 @@ import { MODELS } from './search.js';
 import { CHANGE_KIND, ITEM_LABEL, REVERTIBLE } from './carry.js';
 
 const MENU_ID = 'bimangrok_wand_item';
+const PANEL_ID = 'bimangrok_settings_panel';
 
 function h(tag, attrs = {}, ...kids) {
     const n = document.createElement(tag);
@@ -47,15 +48,28 @@ const when = t => { try { return new Date(t).toLocaleString('ko-KR', { month: 'n
 export class DiaryWindow {
     constructor(app) { this.app = app; this.root = null; this.tab = 'story'; this.recapEl = null; this.editing = null; this.previewData = null; }
 
+    /** 요술봉 메뉴 항목 + 확장 설정 패널 항목. 둘 다 못 찾으면 알립니다(조용히 포기하지 않음). */
     registerMenu(tries = 0) {
         const menu = document.getElementById('extensionsMenu');
-        if (!menu) { if (tries < 20) setTimeout(() => this.registerMenu(tries + 1), 500); return; }
-        if (document.getElementById(MENU_ID)) return;
-        const item = h('div', { id: MENU_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0' },
-            h('div', { class: 'extensionsMenuExtensionButton bmr-menu-icon' }, icon('book', 16)), h('span', {}, '비망록'));
-        item.addEventListener('click', () => { this.open(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
-        item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); } });
-        menu.append(h('div', { class: 'extension_container interactable', id: `${MENU_ID}_box` }, item));
+        const panel = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+        if (menu && !document.getElementById(MENU_ID)) {
+            const item = h('div', { id: MENU_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0' },
+                h('div', { class: 'extensionsMenuExtensionButton bmr-menu-icon' }, icon('book', 16)), h('span', {}, '비망록'));
+            item.addEventListener('click', () => { this.open(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
+            item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); } });
+            menu.append(h('div', { class: 'extension_container interactable', id: `${MENU_ID}_box` }, item));
+        }
+        // 확장 설정 패널(확장 → 설치된 확장 목록)에도 접이식 항목을 둡니다.
+        if (panel && !document.getElementById(PANEL_ID)) {
+            panel.append(h('div', { id: PANEL_ID, class: 'extension_container' },
+                h('div', { class: 'inline-drawer' },
+                    h('div', { class: 'inline-drawer-toggle inline-drawer-header' }, h('b', {}, `비망록 · DIARY v${VERSION}`), h('div', { class: 'inline-drawer-icon fa-solid fa-circle-chevron-down down' })),
+                    h('div', { class: 'inline-drawer-content' },
+                        h('div', { class: 'flex-container' }, h('input', { type: 'button', class: 'menu_button', value: '비망록 창 열기', onclick: () => this.open() })),
+                        h('small', {}, '장기 기억·요약. 채팅 입력창 왼쪽 요술봉 메뉴의 「비망록」으로도 열 수 있습니다.')))));
+        }
+        if ((!menu || !panel || !document.getElementById(MENU_ID) || !document.getElementById(PANEL_ID)) && tries < 60) { setTimeout(() => this.registerMenu(tries + 1), 500); return; }
+        if (!document.getElementById(MENU_ID) && !document.getElementById(PANEL_ID)) globalThis.toastr?.error?.('요술봉 메뉴와 확장 설정 패널을 찾지 못해 비망록 창을 열 곳이 없습니다. 콘솔에서 __bimangrok를 확인하세요.', '비망록');
     }
 
     get isOpen() { return !!this.root; }

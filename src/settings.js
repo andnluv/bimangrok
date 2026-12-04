@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.1';
+export const VERSION = '0.6.2';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
