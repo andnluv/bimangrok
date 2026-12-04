@@ -11,6 +11,9 @@ import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTE
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
 import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm } from './src/names.js';
 import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
+import { resolveLayers, planActs, planVolumes, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
+import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
+import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
 
 const TAG = '[비망록]';
 const ctx = () => SillyTavern.getContext();
@@ -19,6 +22,9 @@ const state = {
     pending: null, backlogWarned: new Set(), staleWarned: false,
     appliedRev: null,   // 숨김 경계를 마지막으로 옮긴 때의 기억 판 번호
     injCache: null,     // { key, r } — 같은 판·같은 경계면 주입 문자열을 바이트 그대로 다시 씁니다
+    qCache: null,       // { key, vec } — 검색 쿼리 벡터(같은 글이면 다시 부르지 않음, 스와이프 등)
+    searchWarned: null, // 검색 오류를 알린 채팅
+    lastRecall: null,   // 미리보기용 마지막 검색 결과
 };
 const bump = d => { d.rev = (d.rev || 0) + 1; };
 
@@ -39,6 +45,7 @@ const recorder = new Recorder({
     getRoster: () => ({
         roster: state.diary ? rosterText(names()) : '', askNames: state.settings.names.propose,
         userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(built()) : '',
+        askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlot()) : '',
     }),
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
@@ -61,6 +68,101 @@ function built() {
     builtCache = { key, v };
     return v;
 }
+// ---------- 약속·복선, 원작과 달라진 점 ----------
+const plotOverlay = () => (state.diary.plot ||= emptyPlot());
+let plotCache = null;
+function builtPlot() {
+    const d = state.diary, key = `${d.id}|${d.rev || 0}|${d.entries.length}`;
+    if (plotCache?.key === key) return plotCache.v;
+    const v = buildPlot({ entries: d.entries, overlay: plotOverlay() });
+    plotCache = { key, v };
+    return v;
+}
+
+// ---------- 막·권 ----------
+// 기록이 확정된 뒤 다 찬 막·권을 서기에게 묶게 합니다. 묶은 막·권도 기억 판 번호를 올립니다(① 내용이 바뀜).
+let layerJob = null;
+async function updateLayers({ quiet = false } = {}) {
+    if (layerJob) return layerJob;
+    const d = state.diary, L = state.settings.layers;
+    if (!d || !L.enabled || !state.settings.enabled) return 0;
+    layerJob = (async () => {
+        let made = 0;
+        try {
+            if (resolveLayers(d)) bump(d);
+            for (const group of planActs(d.entries, d.acts, L)) {
+                const prev = d.acts.filter(a => a.to.i < group[0].from.i).at(-1) || null;
+                const { value, profileId } = await askScribe(ctx(), state.settings, { system: LAYER_SYSTEM, user: buildLayerPrompt({ kind: 'act', items: group, previous: prev }), parse: parseLayer, what: '막 요약' });
+                if (state.diary !== d) return made;
+                d.acts.push(makeAct(group, value, profileId)); d.acts.sort((a, b) => a.from.i - b.from.i);
+                bump(d); made++;
+                await saveDiary(d).catch(() => {});
+                if (ui.isOpen) ui.render();
+            }
+            for (const group of planVolumes(d.acts, d.volumes, L)) {
+                const prev = d.volumes.filter(v => v.to.i < group[0].from.i).at(-1) || null;
+                const { value, profileId } = await askScribe(ctx(), state.settings, { system: LAYER_SYSTEM, user: buildLayerPrompt({ kind: 'volume', items: group, previous: prev }), parse: parseLayer, maxTokens: Math.max(state.settings.scribe.maxTokens, 2000), what: '권 요약' });
+                if (state.diary !== d) return made;
+                d.volumes.push(makeVolume(group, value, profileId)); d.volumes.sort((a, b) => a.from.i - b.from.i);
+                bump(d); made++;
+                await saveDiary(d).catch(() => {});
+            }
+        } catch (e) {
+            if (!quiet || e?.kind !== 'aborted') notify('error', e?.message || '막·권 요약 실패', e?.detail);
+        }
+        return made;
+    })();
+    try { return await layerJob; } finally { layerJob = null; if (ui.isOpen) ui.render(); }
+}
+
+// ---------- Voyage 검색 ----------
+let indexJob = null;
+async function updateIndex({ silent = false } = {}) {
+    const d = state.diary, S = state.settings.search;
+    if (!d || !S.enabled || !S.apiKey || !state.settings.enabled) return 0;
+    if (indexJob) return indexJob;
+    indexJob = (async () => {
+        try {
+            const n = await indexEntries(d, S);
+            if (n && state.diary === d) await saveDiary(d).catch(() => {});
+            return n;
+        } catch (e) {
+            if (!silent || state.searchWarned !== state.chatId) { state.searchWarned = state.chatId; notify('error', e?.message || '검색 색인 실패', e?.detail); }
+            return 0;
+        }
+    })();
+    try { return await indexJob; } finally { indexJob = null; }
+}
+/** 기록이 확정된 뒤: 막·권 묶기 → 검색 색인 */
+async function afterRecord() {
+    await updateLayers({ quiet: true });
+    updateIndex({ silent: true }).catch(() => {});
+}
+/** 찾은 기록 블록. 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만 찾습니다. */
+async function recallPlan(boundary, detailed) {
+    const c = ctx(), d = state.diary, S = state.settings.search;
+    const out = { text: '', hits: [], query: '', error: null };
+    if (!S.enabled || !S.apiKey || boundary === null) return out;
+    const cands = d.entries.filter(e => !e.empty && !e.stale && e.to.i <= boundary && !detailed.has(e.id));
+    if (!cands.length) return out;
+    if (missingVectors(d, S).some(e => cands.includes(e))) await updateIndex({ silent: true });
+    out.query = queryText(c.chat || [], { isStory, userText });
+    if (!out.query) return out;
+    const key = `${S.model}/${S.dims}|${hash(out.query)}:${out.query.length}`;
+    let vec = state.qCache?.key === key ? state.qCache.vec : null;
+    if (!vec) {
+        try { [vec] = await embed(S, [out.query], 'query', { timeoutMs: 8000 }); state.qCache = { key, vec }; }
+        catch (e) {
+            out.error = e?.message || String(e);
+            if (state.searchWarned !== state.chatId) { state.searchWarned = state.chatId; notify('error', `${out.error} — 이번에는 찾은 기록을 넣지 않습니다`, e?.detail); }
+            return out;
+        }
+    }
+    out.hits = rank(d, cands, vec, S);
+    out.text = recallText(out.hits);
+    return out;
+}
+
 /** 장면에 Present가 없을 때 쓸 상대: 1:1이면 카드 이름, 그룹이면 구성원 */
 function fallbackPresent(c = ctx()) {
     if (c.groupId) {
@@ -178,7 +280,7 @@ async function loadChat() {
     clearPrompts(c);
     recorder.stop();
     ui.closeRecap?.();
-    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null;
+    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null; plotCache = null; state.qCache = null; state.lastRecall = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
     if (!state.chatId) { ui.render(); return; }
@@ -191,6 +293,7 @@ async function loadChat() {
             state.diary = res.diary;
             const stale = recorder.resolve(state.diary);
             if (stale) warnStale(stale);
+            resolveLayers(state.diary);
         } catch (e) {
             state.message = `기억을 불러오지 못했습니다: ${e?.message || e}`;
             notify('error', '기억을 불러오지 못했습니다', e?.message || e);
@@ -215,6 +318,7 @@ async function refreshPending() {
 async function onChanged() {
     if (!state.diary) return;
     const n = recorder.resolve(state.diary);
+    if (resolveLayers(state.diary)) bump(state.diary);
     if (n) { bump(state.diary); warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } reconcileSoon(); }
     refreshPending();
 }
@@ -241,7 +345,8 @@ async function autoRecord() {
         if (ui.isOpen) ui.render();
         return;
     }
-    await recorder.run(state.diary, { force: false });
+    const n = await recorder.run(state.diary, { force: false });
+    if (n) await afterRecord();
     refreshPending();
 }
 
@@ -282,7 +387,8 @@ function reconcileHidden({ dry = false, force = false } = {}) {
         if (!d) return null;
         const chatId = c.getCurrentChatId?.();
         const stale = recorder.resolve(d);
-        if (stale) { bump(d); warnStale(stale); saveDiary(d).catch(() => {}); }
+        const dropped = resolveLayers(d);
+        if (stale || dropped) { bump(d); if (stale) warnStale(stale); saveDiary(d).catch(() => {}); }
         const current = new Set();
         chat.forEach((m, i) => { if (m?.is_system && m.extra?.[HIDE_FLAG] === true) current.add(i); });
         const allowMove = force || state.appliedRev === null || state.appliedRev !== (d.rev || 0);
@@ -319,15 +425,18 @@ async function onGenerationStarted(type, _opts, dryRun) {
 // 매 턴 바뀌는 글자(턴 번호, 상대 시간, 언어 재판정 등)가 끼지 않게 — 프롬프트 캐시가 깨지지 않습니다.
 async function buildInjection(boundary, { peek = false } = {}) {
     const c = ctx(), s = state.settings, d = state.diary;
-    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, c.name1 || '', namesKey()]);
+    const slow = !!readYeokrin(c).slowEvents;
+    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, s.layers, s.plot, slow, c.name1 || '', namesKey()]);
     if (state.injCache?.key === key) return { ...state.injCache.r, cached: true };
-    const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count });
+    const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count, acts: d.acts || [], volumes: d.volumes || [] });
+    // 약속·복선과 달라진 점은 ① 덩어리 끝에(기억 판이 바뀔 때만 바뀜). 숨긴 원문이 없어도 넣습니다.
+    const plot = s.plot.enabled && s.plot.inject ? plotText(builtPlot(), { slowEvents: slow, buriedAfter: s.plot.buriedAfter, maxThreads: s.plot.maxThreads, divergences: s.plot.divergences }) : '';
     const lang = headerLang(c, s);
     const header = HEADER[lang.lang] || HEADER.en;
     const sc = sceneState(d.entries);
     const scene = s.inject.scene ? sceneText(sc) : '';
     const bp = await bondsPlan(sc);
-    const r = { sp, bp, lang, header, scene, rev: d.rev || 0, since: Date.now() };
+    const r = { sp, bp, plot, plotTokens: plot ? await count(plot) : 0, lang, header, scene, rev: d.rev || 0, since: Date.now() };
     if (!peek) state.injCache = { key, r };
     return { ...r, cached: false };
 }
@@ -353,9 +462,14 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
         const r = await buildInjection(lastHidden(c.chat || []));
         // 숨긴 메시지는 이미 chat(프롬프트 사본)에 없으므로, 깊이 = 남은 메시지 수 → 남는 원문 바로 위
         // ① 장면 요약과 ② 인연록은 한 덩어리로(순서 고정, 기억 판이 바뀔 때만 바뀜)
-        const fixed = [r.sp.story, r.bp.text].filter(Boolean).join('\n\n');
+        const fixed = [r.sp.story, r.bp.text, r.plot].filter(Boolean).join('\n\n');
         if (fixed) c.setExtensionPrompt(KEYS.story, `${r.header}\n${fixed}`, 1, chat.length, false, 0);
         if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
+        // 찾은 기록 — 매 턴 바뀔 수 있어 고정 덩어리와 따로, 낮은 깊이에
+        const boundary = lastHidden(c.chat || []);
+        const rc = await recallPlan(boundary, r.sp.detailed);
+        state.lastRecall = rc;
+        if (rc.text) c.setExtensionPrompt(KEYS.recall, `${r.header}\n${rc.text}`, 1, state.settings.search.depth, false, 0);
     } catch (e) {
         console.error(TAG, '주입 계산 오류', e);
         notify('error', '주입 계산 중 오류가 나 이번 요청에는 비망록을 넣지 않았습니다', e?.message || e);
@@ -395,7 +509,7 @@ const app = {
             if (r !== 1) return;
         }
         const n = await recorder.run(state.diary, { force: !!force, max: all || force ? Infinity : 1 });
-        if (n) notify('success', `기록 ${n}개를 썼습니다.`);
+        if (n) { notify('success', `기록 ${n}개를 썼습니다.`); await afterRecord(); }
         else if (!recorder.running && !recorder.lastError) {
             const p = await recorder.pending(state.diary);
             if (!p.count) notify('info', '기록할 메시지가 없습니다. 마지막 유저 메시지 앞까지만 기록합니다.');
@@ -444,7 +558,8 @@ const app = {
         if (!state.diary || recorder.running) return;
         state.diary.entries = state.diary.entries.filter(x => x.id !== id); bump(state.diary);
         ui.render();
-        await recorder.run(state.diary, { force: true, max: 1 });
+        const n = await recorder.run(state.diary, { force: true, max: 1 });
+        if (n) await afterRecord();
         refreshPending(); reconcileSoon();
     },
     preview: async () => {
@@ -468,6 +583,7 @@ const app = {
             status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth, bp: r.bp,
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c), cache,
+            plot: r.plot, plotTokens: r.plotTokens, recall: state.lastRecall, recallTokens: state.lastRecall?.text ? await count(state.lastRecall.text) : 0, recallDepth: state.settings.search.depth,
         };
     },
 };
@@ -605,7 +721,9 @@ Object.assign(app, {
         const d = state.diary;
         if (!d) return [];
         const B = app.bonds();
-        return [...d.entries.flatMap(entryTexts), ...sceneTexts(B.scene), ...B.bonds.flatMap(bondTexts), ...B.ties.flatMap(tieTexts)];
+        const P = builtPlot();
+        return [...d.entries.flatMap(entryTexts), ...(d.acts || []).flatMap(entryTexts), ...(d.volumes || []).flatMap(entryTexts), ...sceneTexts(B.scene), ...B.bonds.flatMap(bondTexts), ...B.ties.flatMap(tieTexts),
+            ...P.threads.map(t => t.text), ...P.divergences.map(x => x.text)];
     },
     /** 한국어로 고친 글을 영어로 되돌려 그 항목만 바꿉니다. target: {type:'entry'|'title'|'item', id} */
     editKo: async (target, koText) => {
@@ -619,7 +737,8 @@ Object.assign(app, {
         if (!en) return;
         putKo(d, en, k);
         if (target.type === 'item') { editItem(overlay(), target.id, { text: en }); await touchBonds(); return; }
-        const e = d.entries.find(x => x.id === target.id);
+        if (target.type === 'plot') { editPlot(plotOverlay(), target.id, { text: en }); bump(d); plotCache = null; await saveDiary(d).catch(() => {}); ui.render(); return; }
+        const e = [...d.entries, ...(d.acts || []), ...(d.volumes || [])].find(x => x.id === target.id);
         if (!e) return;
         if (target.type === 'title') e.title = en; else { e.summary = en; e.edited = true; }
         bump(d);
@@ -656,7 +775,12 @@ Object.assign(app, {
         const t = lang === 'ko' ? tr : x => x;
         const tri = statusTrack();
         const date = new Date().toLocaleString(lang === 'ko' ? 'ko-KR' : 'en-US');
-        return briefing({ title: `${lang === 'ko' ? '전략 브리핑' : 'Strategy briefing'} — ${cardName() || state.chatId}`, date, scene: B.scene, status: tri?.confirmed, built: B, entries: d.entries, names: names().list, userName: B.userName, recent: state.settings.read.briefRecent, tr: t, lang });
+        const P = builtPlot();
+        if (lang === 'ko') await translateMissing([...P.threads.map(x => x.text), ...P.divergences.map(x => x.text)], { retry: true });
+        const outline = [...(d.volumes || []).map((v, k) => ({ label: lang === 'ko' ? `${k + 1}권` : `Vol. ${k + 1}`, item: v })), ...(d.acts || []).map((a, k) => ({ label: lang === 'ko' ? `${k + 1}막` : `Act ${k + 1}`, item: a }))]
+            .sort((a, b) => a.item.from.i - b.item.from.i || (a.label.includes('권') || a.label.startsWith('Vol') ? -1 : 1));
+        if (lang === 'ko') await translateMissing(outline.flatMap(o => entryTexts(o.item)), { retry: true });
+        return briefing({ outline, plot: P, title: `${lang === 'ko' ? '전략 브리핑' : 'Strategy briefing'} — ${cardName() || state.chatId}`, date, scene: B.scene, status: tri?.confirmed, built: B, entries: d.entries, names: names().list, userName: B.userName, recent: state.settings.read.briefRecent, tr: t, lang });
     },
     journal: name => state.diary?.journals?.[String(name).normalize('NFKC').trim().toLowerCase()] || null,
     journalBusy: new Set(),
@@ -689,6 +813,65 @@ function maybeRecap() {
     ui.showRecap?.();
     if (s.read.autoTranslate) translateMissing(app.recapTexts()).catch(() => {});
 }
+
+// ---------- v0.5 창 동작: 막·권, 약속·복선, 검색 ----------
+Object.assign(app, {
+    groups: () => (state.diary ? groupEpisodes(episodes(state.diary.entries), state.diary.acts || [], state.diary.volumes || []) : []),
+    layersBusy: () => !!layerJob,
+    layerInfo: () => {
+        const d = state.diary, L = state.settings.layers;
+        if (!d) return null;
+        return { acts: (d.acts || []).length, volumes: (d.volumes || []).length, nextActs: planActs(d.entries, d.acts || [], L).length, nextVolumes: planVolumes(d.acts || [], d.volumes || [], L).length };
+    },
+    buildLayers: async () => {
+        const n = await updateLayers();
+        notify(n ? 'success' : 'info', n ? `막·권 요약 ${n}개를 만들었습니다.` : '지금 묶을 막·권이 없습니다. 막은 뒤에 장이 하나 더 쌓여 경계가 정해져야 닫힙니다.');
+    },
+    /** 막·권 하나를 지우면 그 아래 장이 다시 묶음 대기로 돌아갑니다(다음 기록 확정 때 다시 묶음). */
+    dropLayer: async id => {
+        const d = state.diary;
+        if (!d) return;
+        const isVol = (d.volumes || []).some(v => v.id === id);
+        if (isVol) d.volumes = d.volumes.filter(v => v.id !== id);
+        else { d.acts = (d.acts || []).filter(a => a.id !== id); d.volumes = (d.volumes || []).filter(v => !v.actIds.includes(id)); }
+        bump(d); await saveDiary(d).catch(() => {}); ui.render();
+    },
+    editLayer: async (id, summary) => {
+        const x = [...(state.diary?.acts || []), ...(state.diary?.volumes || [])].find(y => y.id === id);
+        if (!x || !summary.trim()) return;
+        x.summary = summary.trim(); x.edited = true; bump(state.diary);
+        await saveDiary(state.diary).catch(() => {}); ui.render();
+    },
+    plot: () => (state.diary ? builtPlot() : null),
+    addPlot: async (type, kind, text) => {
+        const chat = ctx().chat || [];
+        if (!addPlot(plotOverlay(), { type, kind, text, at: Math.max(0, chat.length - 1) })) return;
+        await touchPlot();
+    },
+    /** patch: {status:'open'|'resolved'} | {hidden:true} | {text} */
+    editPlot: async (id, patch) => { editPlot(plotOverlay(), id, patch); await touchPlot(); },
+    restorePlot: async () => { plotOverlay().edits = {}; await touchPlot(); },
+    searchInfo: () => {
+        const d = state.diary, S = state.settings.search;
+        if (!d) return null;
+        return { enabled: S.enabled, hasKey: !!S.apiKey, indexed: Object.keys(d.vectors || {}).length, missing: S.apiKey ? missingVectors(d, S).length : null, busy: !!indexJob, last: state.lastRecall };
+    },
+    indexNow: async () => {
+        const n = await updateIndex();
+        if (n) notify('success', `기록 ${n}개를 검색 색인에 넣었습니다.`);
+        ui.render();
+    },
+    /** 키·모델만으로 Voyage를 한 번 불러 봅니다(기억에는 저장하지 않음). */
+    testSearch: async () => {
+        const S = state.settings.search, t0 = Date.now();
+        try {
+            const [a, b] = await embed({ ...S, apiKey: S.apiKey }, ['Kai promised to meet 수현 at dawn on the roof.', '지붕 위에서 새벽에 만나기로 한 약속'], 'document');
+            return { ok: true, ms: Date.now() - t0, dims: a.length, score: (() => { let d = 0, na = 0, nb = 0; for (let k = 0; k < a.length; k++) { d += a[k] * b[k]; na += a[k] * a[k]; nb += b[k] * b[k]; } return d / Math.sqrt(na * nb); })() };
+        } catch (e) { return { ok: false, ms: Date.now() - t0, message: e?.message || String(e), detail: e?.detail || '' }; }
+    },
+    clearIndex: async () => { if (!state.diary) return; state.diary.vectors = {}; state.qCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); },
+});
+async function touchPlot() { bump(state.diary); plotCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); }
 
 const d0rev = () => state.diary?.rev || 0;
 async function touchBonds() { bump(state.diary); builtCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); }

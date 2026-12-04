@@ -3,8 +3,9 @@
 // ② 인연록은 ①과 한 덩어리로(bonds.js), ③ 마지막 장면 상태는 낮은 깊이(bonds.js sceneText).
 // 오래된 원문은 생성 시작 때 채팅에서 실제로 숨기고(is_system, 숨김 표시), 비망록이 숨긴 것만 비망록이 다시 풉니다.
 import { readYeokrin, detectLang } from './preset.js';
+import { storyUnits, unitBlock } from './layers.js';
 
-export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status' };
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status', recall: 'bimangrok_recall' };
 const IN_CHAT = 1, SYSTEM = 0;
 
 export const HEADER = {
@@ -28,11 +29,6 @@ export function headerLang(ctx, settings) {
 
 export function clearPrompts(ctx) {
     for (const k of Object.values(KEYS)) ctx.setExtensionPrompt(k, '', IN_CHAT, 0);
-}
-
-function entryBlock(e) {
-    const q = (e.quotes || []).length ? `\nRemembered lines: ${e.quotes.join(' / ')}` : '';
-    return `### #${e.from.i}–#${e.to.i} · ${e.title}\n${e.summary}${q}`;
 }
 
 export function sceneBlock(e) {
@@ -109,22 +105,26 @@ export async function hidePlan({ chat, isStory, covered, settings, count, curren
 
 /**
  * ① 장면 요약 — boundary(숨긴 마지막 메시지 번호)까지 걸친 기록을 최근 것부터 예산 안에서 고릅니다.
+ * 막·권이 있으면 오래된 쪽은 막·권 요약으로 접습니다(경계 가까운 장은 장 그대로).
+ * @returns {{story:string, storyTokens:number, storyEntries:number, units:object[], detailed:Set<string>, levels:{volume:number,act:number,entry:number}}}
  */
-export async function storyPlan({ entries, boundary, settings, count }) {
-    const out = { story: '', storyTokens: 0, storyEntries: 0 };
+export async function storyPlan({ entries, boundary, settings, count, acts = [], volumes = [] }) {
+    const out = { story: '', storyTokens: 0, storyEntries: 0, units: [], detailed: new Set(), levels: { volume: 0, act: 0, entry: 0 }, omitted: 0 };
     if (!settings.inject.story || boundary === null || boundary < 0) return out;
-    const pool = entries.filter(e => !e.stale && !e.empty && e.from.i <= boundary).sort((a, b) => a.from.i - b.from.i);
+    const L = settings.layers || { enabled: false };
+    const pool = storyUnits({ entries, acts: L.enabled ? acts : [], volumes: L.enabled ? volumes : [], boundary, recentEntries: L.enabled ? L.recentEntries : Infinity, recentActs: L.recentActs ?? 0 });
     const picked = [];
     let used = 0;
     for (let j = pool.length - 1; j >= 0; j--) {
-        const t = await count(entryBlock(pool[j]));
+        const t = await count(unitBlock(pool[j]));
         if (used + t > settings.inject.storyBudget) break;
         used += t; picked.unshift(pool[j]);
     }
     if (!picked.length) return out;
     const omitted = pool.length - picked.length;
-    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(entryBlock).join('\n\n')}\n</story_record>`;
-    out.storyTokens = used; out.storyEntries = picked.length;
+    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${picked.some(u => u.level !== 'entry') ? ' Volumes and acts condense several scene records.' : ''}${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(unitBlock).join('\n\n')}\n</story_record>`;
+    out.storyTokens = used; out.storyEntries = picked.length; out.units = picked; out.omitted = omitted;
+    for (const u of picked) { out.levels[u.level]++; if (u.level === 'entry') out.detailed.add(u.item.id); }
     return out;
 }
 
