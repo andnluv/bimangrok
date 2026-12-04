@@ -165,6 +165,14 @@ export class DiaryWindow {
             h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '남는 원문'), h('span', {}, hp.keep ? `약 ${fmt(hp.keptTokens)}토큰 / 설정 ${fmt(hp.keep)}` : '전부(원문 유지 미설정)')),
             hp.blockedBy !== null ? h('p', { class: 'bmr-note bmr-warn' }, `#${hp.blockedBy}부터는 아직 기록이 없어 숨기지 않습니다. 기록이 쌓이면 더 숨깁니다.`) : null,
             h('p', { class: 'bmr-note' }, '숨김은 생성을 시작할 때 맞춥니다. 비망록이 숨긴 메시지만 비망록이 다시 풀고, 직접 숨긴 메시지는 건드리지 않습니다.')));
+        const ca = d.cache;
+        if (ca) wrap.append(h('section', { class: 'bmr-card' },
+            h('div', { class: 'bmr-entry-head' }, h('strong', {}, '캐시')),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '① 장면 요약'), h('span', {}, `고정 · 기억 판 ${fmt(ca.rev)}`)),
+            h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 생성'), h('span', {}, ca.changesNext ? '바뀜 — 이번 한 번 캐시 미적중' : '그대로 — 캐시 적중 예상')),
+            ca.keep ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '보이는 원문'), h('span', {}, `약 ${fmt(ca.visible)} / 상한 ${fmt(ca.keep)} · 하한 ${fmt(ca.low)}`)) : null,
+            ca.untilRecord !== null ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '다음 기록 확정까지'), h('span', {}, `약 ${fmt(ca.untilRecord)}토큰`)) : null,
+            ca.deferred ? h('p', { class: 'bmr-note' }, '상한을 넘었지만 다음 기록 확정 때 함께 숨깁니다(미적중을 한 번으로 묶기).') : null));
         wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `기록 ${sp.storyEntries}개 · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
         return wrap;
     }
@@ -250,7 +258,9 @@ export class DiaryWindow {
                     ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),
             section('원문 유지',
                 field('원문 유지 범위 (토큰)', numInput(s.keep.tokens, v => { s.keep.tokens = v === '' ? null : Math.max(1000, Math.round(Number(v)) || 0) || null; }, { min: 1000, max: 1000000, step: 1000, placeholder: '비워 두면 원문을 빼지 않음' }),
-                    '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.')),
+                    '최근 원문을 이 토큰 수만큼 남기고, 그보다 오래된 원문은 채팅에서 실제로 숨깁니다(유령 표시). 기록이 없거나 원문이 바뀐 구간은 숨기지 않습니다. 비우거나 비망록을 끄면 비망록이 숨긴 것만 다시 풉니다. 8만 토큰보다 짧게 잡는 것을 전제로 설계했습니다.'),
+                field('숨김 여유폭 (토큰)', numInput(s.keep.slackTokens, v => { s.keep.slackTokens = v === '' ? null : Math.max(0, Math.round(Number(v)) || 0); }, { min: 0, max: 500000, step: 1000, placeholder: `비우면 묶음 2개 (${(s.record.batchTokens * 2).toLocaleString()})` }),
+                    '남은 원문이 원문 유지 범위를 넘을 때만, (범위 − 여유폭)까지 한 번에 숨깁니다. 매 턴 조금씩 숨기면 대화 기록 전체가 매번 캐시 미적중이 되기 때문입니다. 경계는 새 기록이 확정된 생성에서만 옮깁니다.')),
             section('주입',
                 check(s.inject.story, '① 장면 요약 넣기 (빠진 원문 자리, 남는 원문 바로 위)', v => { s.inject.story = v; }),
                 field('① 최대 토큰', numInput(s.inject.storyBudget, v => { s.inject.storyBudget = Number(v) || 6000; }, { min: 500, max: 100000, step: 500 }),

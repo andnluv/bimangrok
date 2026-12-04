@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -20,6 +20,7 @@ export const DEFAULTS = Object.freeze({
     keep: {
         tokens: null,           // 원문 유지 범위(토큰). 비어 있으면 원문을 빼지 않음
         paused: false,          // 숨김 멈춤(숨김 모두 풀기). 다시 켜기 전까지 숨기지 않음
+        slackTokens: null,      // 숨김 여유폭. 남은 원문이 상한을 넘으면 (상한 − 여유폭)까지 한 번에 숨김. 비우면 묶음 크기 2개
     },
     inject: {
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
@@ -50,7 +51,7 @@ export function normalize(raw) {
             batchTokens: num(R.batchTokens, 1000, 40000, 6000), autoLimitBatches: num(R.autoLimitBatches, 1, 50, 3),
             stripCodeBlocks: R.stripCodeBlocks !== false, extraRegex: String(R.extraRegex || ''),
         },
-        keep: { paused: r.keep?.paused === true, tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
+        keep: { paused: r.keep?.paused === true, slackTokens: r.keep?.slackTokens == null || r.keep?.slackTokens === '' || !Number.isFinite(Number(r.keep?.slackTokens)) ? null : num(r.keep.slackTokens, 0, 500000, null), tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {
             story: I.story !== false, storyBudget: num(I.storyBudget, 500, 100000, 6000),
             scene: false, sceneDepth: num(I.sceneDepth, 0, 50, 2),

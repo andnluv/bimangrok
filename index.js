@@ -12,7 +12,10 @@ const ctx = () => SillyTavern.getContext();
 const state = {
     settings: null, diary: null, chatId: null, loading: null, message: '',
     pending: null, backlogWarned: new Set(), staleWarned: false,
+    appliedRev: null,   // 숨김 경계를 마지막으로 옮긴 때의 기억 판 번호
+    injCache: null,     // { key, r } — 같은 판·같은 경계면 주입 문자열을 바이트 그대로 다시 씁니다
 };
+const bump = d => { d.rev = (d.rev || 0) + 1; };
 
 function notify(type, msg, detail) {
     if (detail) console.warn(TAG, msg, detail);
@@ -43,7 +46,7 @@ async function loadChat() {
     const c = ctx();
     clearPrompts(c);
     recorder.stop();
-    state.diary = null; state.pending = null; state.staleWarned = false;
+    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
     if (!state.chatId) { ui.render(); return; }
@@ -80,7 +83,7 @@ async function refreshPending() {
 async function onChanged() {
     if (!state.diary) return;
     const n = recorder.resolve(state.diary);
-    if (n) { warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } reconcileSoon(); }
+    if (n) { bump(state.diary); warnStale(n); try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ } reconcileSoon(); }
     refreshPending();
 }
 
@@ -136,16 +139,22 @@ function setHidden(i, m, hide) {
 }
 
 let reconcileChain = Promise.resolve();
-/** 숨김을 원하는 상태로 맞춥니다. dry면 계산만 합니다. */
-function reconcileHidden({ dry = false } = {}) {
+/**
+ * 숨김을 원하는 상태로 맞춥니다. dry면 계산만 합니다.
+ * 경계를 앞으로 옮기는 것은 새 기록이 확정된 뒤 첫 생성(또는 설정 변경)에서만 합니다 — 기록 확정과 숨김이 같은 생성에서 일어나 캐시 미적중이 한 번으로 끝나게.
+ */
+function reconcileHidden({ dry = false, force = false } = {}) {
     const job = reconcileChain.then(async () => {
         if (state.loading) await state.loading;
         const c = ctx(), d = state.diary, chat = c.chat || [];
         if (!d) return null;
         const chatId = c.getCurrentChatId?.();
         const stale = recorder.resolve(d);
-        if (stale) { warnStale(stale); saveDiary(d).catch(() => {}); }
-        const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count });
+        if (stale) { bump(d); warnStale(stale); saveDiary(d).catch(() => {}); }
+        const current = new Set();
+        chat.forEach((m, i) => { if (m?.is_system && m.extra?.[HIDE_FLAG] === true) current.add(i); });
+        const allowMove = force || state.appliedRev === null || state.appliedRev !== (d.rev || 0);
+        const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count, current, allowMove });
         // 계산하는 사이 다른 채팅으로 바뀌었으면 손대지 않습니다(SillyTavern은 같은 chat 배열을 다시 씁니다).
         if (ctx().getCurrentChatId?.() !== chatId || state.diary !== d) return null;
         let hid = 0, shown = 0;
@@ -155,6 +164,7 @@ function reconcileHidden({ dry = false } = {}) {
             else if (!want && ours) { if (m.is_system) shown++; if (!dry) setHidden(i, m, false); }
         });
         hp.hid = hid; hp.shown = shown;
+        if (!dry && (hp.moved || state.appliedRev === null)) state.appliedRev = d.rev || 0;
         if (!dry && (hid || shown)) {
             try { await c.saveChat(); } catch (e) { notify('error', '숨김 상태를 채팅에 저장하지 못했습니다', e?.message || e); }
             if (shown) console.info(TAG, `숨김 ${shown}개를 풀었습니다`);
@@ -165,7 +175,7 @@ function reconcileHidden({ dry = false } = {}) {
     return job;
 }
 let reconcileTimer = null;
-const reconcileSoon = () => { clearTimeout(reconcileTimer); reconcileTimer = setTimeout(() => reconcileHidden().then(() => ui.isOpen && ui.render()).catch(e => notify('error', '숨김 정리 오류', e?.message || e)), 600); };
+const reconcileSoon = (force = false) => { clearTimeout(reconcileTimer); reconcileTimer = setTimeout(() => reconcileHidden({ force }).then(() => ui.isOpen && ui.render()).catch(e => notify('error', '숨김 정리 오류', e?.message || e)), 600); };
 
 async function onGenerationStarted(type, _opts, dryRun) {
     if (dryRun || type === 'quiet' || !state.settings?.enabled) return;
@@ -173,14 +183,20 @@ async function onGenerationStarted(type, _opts, dryRun) {
 }
 
 // ---------- 주입(생성 가로채기) ----------
-async function buildInjection(boundary) {
+// 고정 블록(①)은 기억 판 번호·숨김 경계·주입 설정이 같으면 이전 문자열을 그대로 씁니다.
+// 매 턴 바뀌는 글자(턴 번호, 상대 시간, 언어 재판정 등)가 끼지 않게 — 프롬프트 캐시가 깨지지 않습니다.
+async function buildInjection(boundary, { peek = false } = {}) {
     const c = ctx(), s = state.settings, d = state.diary;
+    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens]);
+    if (state.injCache?.key === key) return { ...state.injCache.r, cached: true };
     const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count });
     const lang = headerLang(c, s);
     const header = HEADER[lang.lang] || HEADER.en;
     const last = s.inject.scene ? lastEntry(d.entries) : null;
     const scene = last ? sceneBlock(last) : '';
-    return { sp, lang, header, scene };
+    const r = { sp, lang, header, scene, rev: d.rev || 0, since: Date.now() };
+    if (!peek) state.injCache = { key, r };
+    return { ...r, cached: false };
 }
 
 globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type) {
@@ -205,8 +221,8 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
 const app = {
     ctx, settings: () => state.settings, diary: () => state.diary,
     // 원문 유지 범위·켜기를 바꾸면 숨김을 바로 다시 맞춥니다(비우거나 끄면 비망록이 숨긴 것을 모두 풉니다).
-    saveSettings: () => { ctx().saveSettingsDebounced(); reconcileSoon(); },
-    onToggle: () => { ctx().saveSettingsDebounced(); if (!state.settings.enabled) { recorder.stop(); clearPrompts(ctx()); } reconcileSoon(); },
+    saveSettings: () => { ctx().saveSettingsDebounced(); reconcileSoon(true); },
+    onToggle: () => { ctx().saveSettingsDebounced(); if (!state.settings.enabled) { recorder.stop(); clearPrompts(ctx()); } reconcileSoon(true); },
     refreshPending,
     status: () => {
         const d = state.diary, p = state.pending, size = state.settings.record.batchTokens;
@@ -255,7 +271,7 @@ const app = {
         const r = await c.callGenericPopup('<p>비망록이 숨긴 메시지를 모두 풀고, [숨김 다시 켜기]를 누를 때까지 숨기지 않습니다. 기록과 원문 유지 범위 설정은 그대로입니다.</p><p>숨김을 풀면 다음 생성부터 원문이 전부 다시 들어가 토큰이 늘어납니다.</p>', c.POPUP_TYPE.CONFIRM, '', { okButton: '모두 풀기', cancelButton: '취소' });
         if (r !== 1) return;
         state.settings.keep.paused = true; c.saveSettingsDebounced();
-        await reconcileHidden();
+        await reconcileHidden({ force: true });
         notify('success', '비망록이 숨긴 메시지를 모두 풀었습니다.');
         ui.render();
     },
@@ -267,20 +283,20 @@ const app = {
     editEntry: async (id, summary) => {
         const e = state.diary?.entries.find(x => x.id === id);
         if (!e || !summary.trim()) return;
-        e.summary = summary.trim(); e.edited = true;
+        e.summary = summary.trim(); e.edited = true; bump(state.diary);
         try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
     },
     deleteEntry: async id => {
         const c = ctx();
         const ok = await c.callGenericPopup('<p>이 기록을 지울까요? 그 구간은 아직 기록 안 된 상태로 돌아가 다음 기록 때 다시 씁니다.</p>', c.POPUP_TYPE.CONFIRM, '', { okButton: '지우기', cancelButton: '취소' });
         if (ok !== 1 || !state.diary) return;
-        state.diary.entries = state.diary.entries.filter(x => x.id !== id);
+        state.diary.entries = state.diary.entries.filter(x => x.id !== id); bump(state.diary);
         try { await saveDiary(state.diary); } catch { /* 알림 이미 함 */ }
         ui.render(); refreshPending(); reconcileSoon();
     },
     rerecord: async id => {
         if (!state.diary || recorder.running) return;
-        state.diary.entries = state.diary.entries.filter(x => x.id !== id);
+        state.diary.entries = state.diary.entries.filter(x => x.id !== id); bump(state.diary);
         ui.render();
         await recorder.run(state.diary, { force: true, max: 1 });
         refreshPending(); reconcileSoon();
@@ -292,15 +308,22 @@ const app = {
         const hp = await reconcileHidden({ dry: true });
         if (!hp) throw new Error('채팅이 바뀌었습니다. 다시 계산하세요.');
         const boundary = hp.desired.size ? Math.max(...hp.desired) : null;
-        const r = await buildInjection(boundary);
+        const r = await buildInjection(boundary, { peek: true });
+        const p = state.pending, size = state.settings.record.batchTokens;
+        const cache = {
+            storyFixed: true, rev: d0rev(), changesNext: !r.cached || hp.moved,
+            untilRecord: p ? Math.max(0, size - p.tokens) : null,
+            visible: hp.visibleTokens, keep: hp.keep, low: hp.low, deferred: hp.deferred,
+        };
         const nowHidden = chat.reduce((a, m) => a + (m?.is_system && m.extra?.[HIDE_FLAG] === true ? 1 : 0), 0);
         const remaining = chat.filter(m => !m?.is_system).length - hp.hid + hp.shown;
         return {
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
-            scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c),
+            scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, yeokrin: readYeokrin(c), cache,
         };
     },
 };
+const d0rev = () => state.diary?.rev || 0;
 const ui = new DiaryWindow(app);
 
 // ---------- 시작 ----------

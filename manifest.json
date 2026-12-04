@@ -6,7 +6,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "andnluv",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "auto_update": false,
   "generate_interceptor": "bimangrokInterceptor"
 }

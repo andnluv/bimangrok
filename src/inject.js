@@ -51,19 +51,53 @@ export function sceneBlock(e) {
  * @param {object} p.settings
  * @param {(t:string)=>Promise<number>} p.count
  */
-export async function hidePlan({ chat, isStory, covered, settings, count }) {
+/**
+ * 숨김 하한 — 상한(원문 유지 범위)을 넘을 때 이 값까지 한 번에 숨깁니다.
+ * 비워 두면 상한 − 묶음 크기 2개(최소 상한의 절반).
+ */
+export function keepLow(settings) {
+    const keep = settings.keep.tokens;
+    if (!keep) return null;
+    const slack = settings.keep.slackTokens ?? settings.record.batchTokens * 2;
+    return Math.max(Math.floor(keep / 2), keep - slack);
+}
+
+/**
+ * @param {object} p
+ * @param {Set<number>} [p.current] 지금 비망록이 숨겨 둔 메시지
+ * @param {boolean} [p.allowMove] 경계를 앞으로 옮겨도 되는지(새 기록이 확정된 생성에서만 true)
+ */
+export async function hidePlan({ chat, isStory, covered, settings, count, current = new Set(), allowMove = true }) {
     const keep = settings.keep.tokens;
     const story = [];
     chat.forEach((m, i) => { if (isStory(m)) story.push(i); });
-    const out = { desired: new Set(), keep, keptTokens: 0, blockedBy: null, from: null, to: null };
+    const out = { desired: new Set(), keep, low: keepLow(settings), keptTokens: 0, visibleTokens: 0, blockedBy: null, from: null, to: null, moved: false, deferred: false };
     if (!settings.enabled || !keep || settings.keep.paused) return out;
-    let sum = 0, keepStart = story.length;
-    for (let k = story.length - 1; k >= 0; k--) {
-        const t = await count(String(chat[story[k]].mes ?? ''));
-        if (sum + t > keep && k < story.length - 2) break; // 최근 두 메시지는 항상 남깁니다
-        sum += t; keepStart = k;
+    // 뒤에서부터 누적 토큰
+    const suffix = new Array(story.length + 1).fill(0);
+    for (let k = story.length - 1; k >= 0; k--) suffix[k] = suffix[k + 1] + await count(String(chat[story[k]].mes ?? ''));
+    // 지금 경계: 비망록이 숨긴 앞쪽 연속 구간
+    let curStart = 0;
+    while (curStart < story.length && current.has(story[curStart])) curStart++;
+    out.visibleTokens = suffix[curStart];
+    const startFor = target => {
+        let ks = story.length;
+        for (let k = story.length - 1; k >= 0; k--) {
+            if (suffix[k] > target && k < story.length - 2) break; // 최근 두 메시지는 항상 남깁니다
+            ks = k;
+        }
+        return ks;
+    };
+    let keepStart = curStart;
+    const over = suffix[curStart] > keep;
+    // 상한을 넘었거나, 범위를 키워서 하한보다 한참 적게 남아 있으면 다시 계산합니다.
+    const under = curStart > 0 && suffix[curStart] < out.low * 0.9;
+    if (over || under) {
+        const target = startFor(out.low);
+        if (under || allowMove || curStart === 0) { keepStart = target; out.moved = target !== curStart; }
+        else out.deferred = true; // 다음 기록 확정 때 함께 옮깁니다(캐시 미적중을 한 번으로)
     }
-    out.keptTokens = sum;
+    out.keptTokens = suffix[keepStart];
     for (let k = 0; k < keepStart; k++) {
         const i = story[k];
         if (!covered[i]) { out.blockedBy = i; break; }
