@@ -17,7 +17,7 @@ function toBase64(str) {
 }
 
 export function emptyDiary(id, chatId) {
-    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds(), ko: {}, journals: {}, acts: [], volumes: [], plot: emptyPlot(), vectors: {} };
+    return { format: FORMAT, id, chat: chatId, createdAt: Date.now(), updatedAt: Date.now(), entries: [], status: { accepts: [], manual: [] }, names: { list: [], pending: [], ignored: [] }, bonds: emptyBonds(), ko: {}, journals: {}, acts: [], volumes: [], plot: emptyPlot(), vectors: {}, changes: [] };
 }
 
 export async function readFile(ctx, id) {

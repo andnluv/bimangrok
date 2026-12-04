@@ -872,6 +872,171 @@ console.log('[v0.5 기본값 — 검색 꺼짐]');
     ok(z.search.enabled === false && z.search.dims === 512 && z.layers.actMax >= z.layers.actMin && nz({ layers: { actMin: 6, actMax: 3 } }).layers.actMax === 6, '설정 정규화');
 }
 
+// ---------- v0.6 ----------
+console.log('[v0.6 가져오기 — 순수 함수]');
+const { detect, fromMemoria, fromElephant, plan: importPlanFn, langOf } = await import(R + '/src/importer.js');
+const { makeCarry, carryText, recordChanges, logChange, personaText, cleanPersona } = await import(R + '/src/carry.js');
+function memoriaFixture(nTurns = 24) {
+    const turns = [], memories = [];
+    for (let t = 1; t <= nTurns; t++) {
+        turns.push({ turnIndex: t, mesId: 2 * t - 1, summary: `Turn ${t}: Kai and 수현 talked.` });
+        if (t % 3 === 0) memories.push({ turnIndex: t, kind: 'promise', summary: `Kai promised thing ${t}.`, excerpt: `약속 ${t}`, importance: 0.9, entities: ['Kai', '수현'], by: 'Kai' });
+    }
+    return { type: 'memoria-export', version: 1, chatId: 'chat-M', store: {
+        turns, memories,
+        characters: [{ name: 'Kai', aliases: ['카이', '凯'], appearance: 'Silver hair, scar on left cheek.' }, { name: '수현', aliases: ['Suhyeon'], appearance: 'Short black hair.' }, { name: 'Ren', aliases: [] }],
+        bonds: [{ from: 'Kai', to: '수현', log: [{ turn: 2, stage: 'wary allies', basis: 'shared a fire', calls: '아가씨 — formal' }, { turn: 15, stage: 'lovers', basis: 'kissed', calls: '레리야' }] }],
+        pivots: [{ who: 'Kai', with: 'Ren', now: 'rivals', why: 'duel', turn: 10 }],
+        locks: [{ kind: 'keep_unresolved', summary: 'Who sent the letter?', status: 'active', createdTurn: 4, latest: { text: 'Who sent the letter is still unknown', turn: 8 } },
+                { kind: 'foreshadow', summary: 'The broken sword', status: 'resolved', createdTurn: 5, latest: { text: 'The sword was reforged', turn: 20 } }],
+        chunkSummaries: [{ fromTurn: 13, toTurn: 20, text: 'WHEN: day 3\n\nPLOT:\n- Things happened.' }],
+        arcSummaries: [{ fromTurn: 1, toTurn: 12, text: 'WHEN: days 1-2\n\nPLOT:\n- Earlier.', sourceChunks: [] }],
+        worldRules: [{ key: 'k', value: 'Kai is captain of the guard' }],
+        entityStates: [{ entity: 'scene', slot: 'location', value: 'harbor' }],
+        milestones: [{ title: 'The first kiss', turnIndex: 15, grade: 'major' }],
+    } };
+}
+{
+    const fx = memoriaFixture();
+    ok(detect(fx) === 'memoria' && detect({ long_memory: { cast: [] } }) === 'elephant' && detect({ x: 1 }) === null, '형식 감지');
+    ok(langOf('카이') === 'ko' && langOf('凯') === 'zh' && langOf('Kai') === 'en' && langOf('カイ') === 'ja', '표기 언어');
+    const p = fromMemoria(fx, { chatLength: 60, lastUser: 58, userName: '수현', turnsPerEntry: 4 });
+    ok(p.entries.length >= 6 && p.entries.every((e, k) => k === 0 ? e.from.i === 0 : e.from.i === p.entries[k - 1].to.i + 1), '장 범위가 0부터 이어짐', JSON.stringify(p.entries.map(e => [e.from.i, e.to.i])));
+    ok(p.entries.some(e => e.turns[1] === 12) && p.entries.some(e => e.turns[1] === 20), 'Memoria 묶음 경계에서 끊음');
+    ok(p.acts.length === 2 && p.acts[0].logline === 'days 1-2', '묶음 요약 → 막', JSON.stringify(p.acts.map(a => [a.entryIds.length, a.logline])));
+    const kai = p.entries.flatMap(e => e.bonds).filter(b => b.with === 'Kai');
+    ok(kai.some(b => b.stage === 'wary allies' && b.callsUser === '아가씨') && kai.some(b => b.stage === 'lovers'), '인연 단계·호칭', JSON.stringify(kai));
+    ok(kai.some(b => b.facts.some(f => f.kind === 'promise')), '약속 기억 → 인연 항목');
+    ok(p.entries.some(e => e.ties.some(t => t.from === 'Kai' && t.to === 'Ren' && t.feeling === 'rivals')), '인물끼리 → 관계선');
+    const opened = p.entries.flatMap(e => e.plot.opened.map((t, j) => ({ id: `${e.id}:t${j}`, ...t })));
+    const sword = opened.find(t => t.text.includes('reforged'));
+    ok(opened.length === 2 && sword && p.entries.some(e => e.plot.resolved.includes(sword.id)), '잠금 → 약속·복선(풀림 포함)');
+    ok(p.entries.at(-1).state.location === 'harbor', '마지막 장 장소');
+    ok(p.names.find(n => n.canon === 'Kai')?.forms.ko === '카이' && p.persona?.appearance.includes('black'), '명부·페르소나');
+    ok(p.pins.length === 1 && p.pins[0].name === 'Kai' && p.world[0].includes('captain'), '외형 못박기(유저 제외)·세계 사실');
+    ok(p.entries.find(e => e.turns[0] <= 15 && e.turns[1] >= 15).title === 'The first kiss', '중요 사건 → 장 제목');
+    const short = fromMemoria(fx, { chatLength: 20, lastUser: 18, userName: '수현' });
+    ok(short.entries.at(-1).to.i < 18 && short.warnings.some(w => w.includes('뒤에 있는')), '채팅이 짧으면 자름');
+    const el = fromElephant({ long_memory: { cast: [{ name: 'Kai', desc: 'tall' }], canon: ['The city is Lumen'], hooks: ['The lost key'], timeline: [{ to: 9, text: 'They met.' }, { to: 21, text: 'They fought.' }, { text: 'no index' }] } }, { chatLength: 60, lastUser: 58 });
+    ok(el.entries.length === 2 && el.entries[1].from.i === 10 && el.world.some(w => w.includes('Lumen')) && el.world.some(w => w.includes('no index')) && el.entries.at(-1).plot.opened.length === 1, '코끼리(너그러운 읽기)');
+    ok(importPlanFn({ foo: 1 }).error, '모르는 형식 거절');
+    // 실제 Memoria 파일이 있으면 같이 확인(없으면 건너뜀)
+    try {
+        const fs = await import('node:fs');
+        const real = JSON.parse(fs.readFileSync('/home/claude/data/memoria.json', 'utf8'));
+        const rp = fromMemoria(real, { chatLength: 240, lastUser: 236, userName: '苏然璘', turnsPerEntry: 4 });
+        ok(rp.entries.length > 20 && rp.acts.length >= 3 && rp.stats.threads > 20 && rp.persona && !rp.warnings.length, '실제 Memoria 파일', JSON.stringify(rp.stats));
+    } catch (e) { if (e?.code !== 'ENOENT') ok(false, '실제 Memoria 파일', e?.message); }
+}
+
+console.log('[v0.6 인계·변경 기록 — 순수 함수]');
+{
+    const pack = makeCarry({ chatId: 'A', card: 'Kai', story: '### Act 1\nThey met.', built: { bonds: [{ name: 'Kai', stage: 'lovers', callsUser: '레리야', userCalls: '', items: [{ kind: 'promise', text: 'dawn', knownBy: [] }], pins: [{ text: 'Never lies' }], lines: [] }, { name: 'Empty', stage: '', items: [], pins: [] }], ties: [] }, plot: { threads: [{ status: 'open', kind: 'goal', text: 'Find the key' }, { status: 'resolved', kind: 'goal', text: 'done' }], divergences: ['x'], world: [{ text: 'w' }] }, names: [{ canon: 'Kai', kind: 'person', forms: { ko: '카이' }, variants: [] }], scene: { location: 'roof', time: 'night', present: ['Kai'] } });
+    ok(pack.bonds.length === 1 && pack.threads.length === 1 && pack.world[0] === 'w' && pack.names[0].forms.ko === '카이', '인계 묶음');
+    ok(carryText({ carry: pack }).includes('<previous_chat>') && carryText({ carry: pack }).includes('roof, night'), '인계 주입 글');
+    const e = { id: 'e1', from: { i: 0 }, to: { i: 9 }, title: 'T', bonds: [{ with: 'Kai', stage: 'friends', facts: [{ kind: 'gift', text: 'a ring' }] }], ties: [], plot: { opened: [{ kind: 'goal', text: 'g' }], resolved: ['e0:t1'], diverged: ['d'] } };
+    const items = recordChanges(e);
+    ok(['entry', 'stage', 'fact', 'thread', 'resolved', 'divergence'].every(t => items.some(x => x.type === t)) && items.find(x => x.type === 'fact').ref === 'e1:0:0', '변경 항목');
+    const dd = {}; for (let k = 0; k < 130; k++) logChange(dd, 'record', 'x', []);
+    ok(dd.changes.length === 120, '변경 기록 최대 120개');
+    const pp = cleanPersona({ forms: '소연린, 苏然璘,  ,수현', appearance: 'tall' }, '수현');
+    ok(pp.forms.length === 2 && personaText(pp, '수현').includes('Fixed appearance: tall'), '페르소나 정리');
+}
+
+console.log('[v0.6 통합 — 가져오기·변경 기록·되돌리기]');
+{
+    const env = makeEnv({ chatId: 'chat-M', n: 60 });
+    env.ctx.name1 = '수현';
+    const S = await boot(env, { record: { autoLimitBatches: 50 }, layers: { enabled: true } });
+    const app = globalThis.__bimangrok;
+    await sleep(50);
+    const p = app.importPlan(JSON.stringify(memoriaFixture()));
+    ok(!p.error && p.entries.length >= 6 && !p.warnings.some(w => w.includes('다른 채팅')), '가져오기 계획', JSON.stringify(p.warnings || p.error));
+    ok(await app.applyImport(p, { names: true, threads: true, world: true, pins: true, persona: true }), '가져오기 적용');
+    let d = env.diary();
+    ok(d.entries.length === p.entries.length && d.entries.every(e => e.hash && e.from.date && !e.stale && e.imported === 'memoria'), '장에 지문·시각', JSON.stringify(d.entries[0]).slice(0, 200));
+    ok(d.acts.length >= 2 && d.names.list.some(n => n.canon === 'Kai') && d.plot.added.some(a => a.type === 'world') && Object.keys(d.bonds.pins).length === 1, '막·명부·세계 사실·못박기');
+    ok(S.personas['수현']?.appearance.includes('black'), '페르소나 공용 명부 채움');
+    ok(d.changes.at(-1).kind === 'import' && d.undo?.label.includes('Memoria'), '변경 기록·되돌리기 지점');
+    await env.emit('me'); await sleep(50);
+    ok(!env.diary().entries.some(e => e.stale), '가져온 장이 원문과 맞음(낡음 없음)');
+    const B = app.bonds();
+    ok(B.bonds.find(b => b.name === 'Kai')?.stage === 'lovers' && B.bonds.find(b => b.name === 'Kai').callsUser === '레리야', '인연록 접힘', JSON.stringify(B.bonds.map(b => [b.name, b.stage])));
+    // 주입 — 원문 유지를 짧게
+    S.keep.tokens = 2000;
+    env.chat.push({ name: '수현', is_user: true, is_system: false, send_date: 'dq', mes: '항구로 간다' });
+    await env.gen();
+    const inj = env.prompts.bimangrok_story?.v || '';
+    ok(inj.includes('<world_facts>') && inj.includes('captain') && inj.includes('<user_character name="수현">') && inj.includes('Short black hair'), '세계 사실·페르소나 주입', inj.slice(0, 500));
+    ok(inj.includes('<open_threads>') && inj.includes('letter') && !inj.includes('reforged'), '가져온 약속(풀린 것 제외)');
+    // 이어서 서기가 기록
+    await env.emit('ms'); await waitIdle();
+    d = env.diary();
+    const rec = d.changes.filter(c => c.kind === 'record');
+    ok(d.entries.some(e => !e.imported) && rec.length >= 1 && d.entries.find(e => !e.imported).from.i === p.entries.at(-1).to.i + 1, '가져온 뒤부터 이어서 기록', JSON.stringify(d.entries.filter(e => !e.imported).map(e => e.from.i)));
+    // 항목별 되돌리기: 서기가 쓴 장
+    const ch = d.changes.findLast(c => c.kind === 'record');
+    const before = d.entries.length;
+    await app.revertItem(ch.id, 0);
+    d = env.diary();
+    ok(d.entries.length === before - 1 && d.changes.find(c => c.id === ch.id).items[0].reverted, '장 되돌리기');
+    // 가져온 약속 숨기기
+    const ich = d.changes.find(c => c.kind === 'import'), ti = ich.items.findIndex(x => x.type === 'thread');
+    await app.revertItem(ich.id, ti);
+    ok(!app.plot().threads.some(t => t.text.includes('letter')), '약속 항목 되돌리기');
+    // 통째로 되돌리기
+    await app.undoLast();
+    d = env.diary();
+    ok(d.entries.length === 0 && !d.plot.added.length && !d.undo, '가져오기 전으로 통째로', `${d.entries.length}`);
+    // 그날의 사정용 API
+    await app.applyImport(app.importPlan(JSON.stringify(memoriaFixture())), {});
+    const ro = globalThis.Bimangrok.roster();
+    ok(ro?.source === 'bimangrok' && ro.people.some(x => x.name === 'Kai' && x.ko === '카이' && x.stage === 'lovers') && ro.user.aliases.includes('Suhyeon'), '명부 API', JSON.stringify(ro).slice(0, 300));
+    ok(globalThis.Bimangrok.resolve('Suhyeon') === '수현' && globalThis.Bimangrok.resolve('凯') === 'Kai', '이름 풀이(페르소나·명부)');
+    ok(JSON.parse(app.rosterJSON()).people.length === 3, '명부 JSON 복사');
+    // 기존 기록이 있으면 바꾸기를 켜야 함
+    ok(!(await app.applyImport(app.importPlan(JSON.stringify(memoriaFixture())), {})), '기존 기록이 있으면 거절');
+
+    console.log('[v0.6 통합 — 새 채팅 인계]');
+    await app.prepareCarry();
+    const k = 'char:kai.png';
+    ok(S.carry[k]?.from === 'chat-M' && S.carry[k].story.includes('###') && S.carry[k].bonds.some(b => b.name === 'Kai'), '인계 묶음 맡김', JSON.stringify(Object.keys(S.carry)));
+    ok(app.carryInfo().outgoing && !app.carryInfo().incoming, '보낸 채팅에서는 받기 안 보임');
+    // 새 채팅
+    env.chatId = 'chat-N'; env.ctx.chatMetadata = {};
+    env.chat.splice(0, env.chat.length, { name: '수현', is_user: true, is_system: false, send_date: 'n0', mes: '다시 만났다' });
+    await env.emit('cc'); await sleep(80);
+    ok(app.carryInfo().incoming?.bonds >= 1, '새 채팅에서 받기 보임');
+    await app.acceptCarry();
+    d = env.diary();
+    ok(d.carry?.from === 'chat-M' && d.names.list.some(n => n.canon === 'Kai') && d.plot.added.some(a => a.src === 'carry' && a.type === 'thread'), '인계 받음');
+    ok(app.bonds().bonds.find(b => b.name === 'Kai')?.stage === 'lovers', '인연록 밑바탕');
+    await env.gen();
+    const inj2 = env.prompts.bimangrok_story?.v || '';
+    ok(inj2.includes('<previous_chat>') && inj2.includes('<user_character') && inj2.indexOf('<previous_chat>') < inj2.indexOf('<user_character'), '기록 없는 새 채팅에도 이전 줄거리 주입', inj2.slice(0, 300));
+    ok(!app.carryInfo().incoming, '받은 뒤에는 다시 안 물음');
+
+    // 창 렌더(가짜 DOM) — 새 카드들
+    const mkEl = tag => { const el = { tag, children: [], attrs: {}, className: '', style: {}, value: '', checked: false, files: null,
+        append(...k2) { this.children.push(...k2); }, replaceChildren(...k2) { this.children = k2; }, setAttribute(k2, v) { this.attrs[k2] = v; }, addEventListener() {}, remove() {},
+        querySelector: () => null, set innerHTML(v) { this._html = v; }, get textContent() { return this.children.map(c => (typeof c === 'string' ? c : c.textContent ?? c.data ?? '')).join(''); } }; return el; };
+    globalThis.Node = class {};
+    const realDoc = globalThis.document;
+    globalThis.document = { ...realDoc, createElement: tag => Object.setPrototypeOf(mkEl(tag), Node.prototype), createTextNode: t => ({ data: t, textContent: t }), body: { append() {} } };
+    const { DiaryWindow } = await import(R + '/src/ui.js');
+    const w = new DiaryWindow(app);
+    w.root = globalThis.document.createElement('div');
+    let uiErr = null, text = '';
+    for (const imp of [null, app.importPlan(JSON.stringify(memoriaFixture()))]) for (const tab of ['story', 'records', 'names', 'preview', 'settings']) {
+        w.importing = imp; w.importOpts = { replace: false, names: true, threads: true, world: true, pins: true, persona: true }; w.tab = tab;
+        try { w.render(); text += JSON.stringify(w.root, (k2, v) => (k2 === 'attrs' || k2 === 'style' ? undefined : v)); } catch (e) { uiErr = `${tab}: ${e?.stack || e}`; break; }
+    }
+    ok(!uiErr, 'v0.6 창 렌더 오류 없음', uiErr || '');
+    const want = ['새 채팅 인계', '가져오기 (Memoria · 코끼리)', '변경 기록', '페르소나 공용 명부', '그날의 사정으로 보내기', '세계 사실', '이전 채팅', '장으로 만들 턴이 없습니다'];
+    ok(want.every(x => text.includes(x)), '창에 v0.6 카드 표시', want.filter(x => !text.includes(x)).join(','));
+    globalThis.document = realDoc;
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

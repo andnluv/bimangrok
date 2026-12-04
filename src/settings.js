@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -77,6 +77,9 @@ export const DEFAULTS = Object.freeze({
         minScore: 0.35,
         depth: 4,               // 찾은 기록을 넣는 깊이(매 턴 바뀌는 블록이라 ① 덩어리와 따로, 낮은 깊이). 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만 찾음
     },
+    handoff: { budget: 8000 },  // 새 채팅 인계 — 지난 줄거리 최대 토큰
+    carry: {},                  // { 카드키: 인계 묶음 } — 보내는 채팅에서 만들고 같은 카드의 새 채팅에서 받음
+    personas: {},               // { 페르소나 이름(정규화): { name, forms[], appearance } } — 채팅 간 공용
     ui: { theme: 'paper', ko: false },
 });
 
@@ -130,6 +133,9 @@ export function normalize(raw) {
             topK: num(r.search?.topK, 1, 10, 3), minScore: Math.min(0.95, Math.max(0, Number.isFinite(Number(r.search?.minScore)) ? Number(r.search.minScore) : 0.35)),
             depth: num(r.search?.depth, 0, 50, 4),
         },
+        handoff: { budget: num(r.handoff?.budget, 1000, 60000, 8000) },
+        carry: r.carry && typeof r.carry === 'object' ? Object.fromEntries(Object.entries(r.carry).filter(([, v]) => v && typeof v === 'object' && v.v === 1)) : {},
+        personas: r.personas && typeof r.personas === 'object' ? r.personas : {},
         ui: { theme: ['paper', 'nocturne', 'porcelain', 'studio'].includes(r.ui?.theme) ? r.ui.theme : 'paper', ko: r.ui?.ko === true },
     };
 }
