@@ -6,7 +6,8 @@ import { Recorder, isStory, HIDE_FLAG, darakHash } from './src/recorder.js';
 import { hidePlan, storyPlan, clearPrompts, headerLang, KEYS, HEADER } from './src/inject.js';
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
-import { profileName, testProfile } from './src/scribe.js';
+import { profileName, testProfile, askScribe } from './src/scribe.js';
+import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
 import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm } from './src/names.js';
 import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
@@ -176,6 +177,7 @@ async function loadChat() {
     const c = ctx();
     clearPrompts(c);
     recorder.stop();
+    ui.closeRecap?.();
     state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
@@ -192,7 +194,7 @@ async function loadChat() {
         } catch (e) {
             state.message = `기억을 불러오지 못했습니다: ${e?.message || e}`;
             notify('error', '기억을 불러오지 못했습니다', e?.message || e);
-        } finally { state.loading = null; ui.render(); refreshPending(); }
+        } finally { state.loading = null; ui.render(); refreshPending(); try { maybeRecap(); } catch (e) { console.warn(TAG, '지난 이야기 카드 오류', e); } }
     })();
     await state.loading;
 }
@@ -561,9 +563,137 @@ Object.assign(app, {
     substitutionText: () => substitutionText(names()),
 });
 
+// ---------- A. 다시 열기 ----------
+// 번역·일기는 기억 판 번호(rev)를 올리지 않습니다 — 주입과 상관없어 캐시를 깨지 않게.
+let trJob = null;
+const trFailed = new Set();
+/** 번역 안 된 영어 글을 서기 연결로 번역해 캐시에 넣습니다. 같은 때 여러 번 불러도 한 번만 돕니다. */
+async function translateMissing(texts, { retry = false } = {}) {
+    if (trJob) { await trJob; }
+    const d = state.diary;
+    if (!d) return 0;
+    const todo = missingKo(d, texts).filter(t => retry || !trFailed.has(t));
+    if (!todo.length) return 0;
+    const job = (async () => {
+        let done = 0;
+        for (const part of chunks(todo)) {
+            if (state.diary !== d) break;
+            try {
+                const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.ko, user: buildTranslate(part), parse: t => parseTranslate(t, part.length), maxTokens: Math.min(8000, Math.max(1500, part.join('').length)), what: '번역' });
+                part.forEach((en, k) => putKo(d, en, value[k]));
+                done += part.length;
+            } catch (e) {
+                part.forEach(t => trFailed.add(t));
+                notify('error', e?.message || '번역 실패', e?.detail);
+                break;
+            }
+        }
+        if (done && state.diary === d) await saveDiary(d).catch(() => {});
+        return done;
+    })();
+    trJob = job;
+    try { return await job; } finally { trJob = null; if (ui.isOpen) ui.render(); ui.refreshRecap?.(); }
+}
+const tr = t => (t ? koOf(state.diary, t) ?? t : t);
+
+Object.assign(app, {
+    ko: t => (state.diary ? koOf(state.diary, t) : null),
+    translating: () => !!trJob,
+    translateMissing,
+    /** 화면에 보이는 모든 영어 글(기록·장면·인연) */
+    visibleTexts: () => {
+        const d = state.diary;
+        if (!d) return [];
+        const B = app.bonds();
+        return [...d.entries.flatMap(entryTexts), ...sceneTexts(B.scene), ...B.bonds.flatMap(bondTexts), ...B.ties.flatMap(tieTexts)];
+    },
+    /** 한국어로 고친 글을 영어로 되돌려 그 항목만 바꿉니다. target: {type:'entry'|'title'|'item', id} */
+    editKo: async (target, koText) => {
+        const d = state.diary, k = String(koText || '').trim();
+        if (!d || !k) return;
+        let en;
+        try {
+            const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.en, user: buildTranslate([k]), parse: t => parseTranslate(t, 1), what: '번역' });
+            en = value[0];
+        } catch (e) { notify('error', `${e?.message || '번역 실패'} — 고친 글을 저장하지 않았습니다`, e?.detail); return; }
+        if (!en) return;
+        putKo(d, en, k);
+        if (target.type === 'item') { editItem(overlay(), target.id, { text: en }); await touchBonds(); return; }
+        const e = d.entries.find(x => x.id === target.id);
+        if (!e) return;
+        if (target.type === 'title') e.title = en; else { e.summary = en; e.edited = true; }
+        bump(d);
+        try { await saveDiary(d); } catch { /* 알림 이미 함 */ }
+        ui.render();
+    },
+    episodes: () => (state.diary ? episodes(state.diary.entries) : []),
+    recap: () => {
+        const d = state.diary;
+        if (!d) return null;
+        const list = recapEntries(d.entries, state.settings.read.recapEntries);
+        if (!list.length) return null;
+        return { chat: cardName() || state.chatId, entries: list, scene: sceneState(d.entries), total: d.entries.filter(e => !e.empty).length };
+    },
+    recapTexts: () => { const r = app.recap(); return r ? [...r.entries.flatMap(entryTexts), ...sceneTexts(r.scene)] : []; },
+    /** 그 메시지로 이동(SillyTavern /chat-jump, 없으면 화면에 있는 메시지로 스크롤) */
+    jump: async i => {
+        const c = ctx();
+        ui.close(); ui.closeRecap?.();
+        try {
+            if (typeof c.executeSlashCommandsWithOptions === 'function') { await c.executeSlashCommandsWithOptions(`/chat-jump ${i}`, { handleExecutionErrors: false }); return; }
+        } catch { /* 아래 방식 */ }
+        const el = document.querySelector?.(`.mes[mesid="${i}"]`);
+        if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+        notify('info', `#${i} 메시지가 화면에 불러와져 있지 않습니다. 채팅 맨 위의 [더 보기]로 불러온 뒤 다시 누르세요.`);
+    },
+    /** 전략 브리핑 마크다운 — lang 'ko'면 번역 안 된 것을 먼저 번역합니다. */
+    briefing: async (lang = 'ko') => {
+        const d = state.diary;
+        if (!d) throw new Error('채팅을 열어 주세요.');
+        const B = app.bonds();
+        const recent = d.entries.filter(e => !e.empty && !e.stale).slice(-state.settings.read.briefRecent);
+        if (lang === 'ko') await translateMissing([...recent.flatMap(entryTexts), ...sceneTexts(B.scene), ...B.bonds.flatMap(bondTexts), ...B.ties.flatMap(tieTexts)], { retry: true });
+        const t = lang === 'ko' ? tr : x => x;
+        const tri = statusTrack();
+        const date = new Date().toLocaleString(lang === 'ko' ? 'ko-KR' : 'en-US');
+        return briefing({ title: `${lang === 'ko' ? '전략 브리핑' : 'Strategy briefing'} — ${cardName() || state.chatId}`, date, scene: B.scene, status: tri?.confirmed, built: B, entries: d.entries, names: names().list, userName: B.userName, recent: state.settings.read.briefRecent, tr: t, lang });
+    },
+    journal: name => state.diary?.journals?.[String(name).normalize('NFKC').trim().toLowerCase()] || null,
+    journalBusy: new Set(),
+    /** 상대 시점 일기 쓰기(읽기 전용, 주입 안 함) */
+    writeJournal: async name => {
+        const d = state.diary;
+        if (!d || app.journalBusy.has(name)) return;
+        const b = built().bonds.find(x => x.name === name);
+        if (!b) return;
+        app.journalBusy.add(name); ui.render();
+        try {
+            const user = buildJournal({ bond: b, userName: ctx().name1 || '', entries: d.entries, resolve: resolveName, n: state.settings.read.journalEntries });
+            const { value } = await askScribe(ctx(), state.settings, { system: JOURNAL_SYSTEM, user, parse: parseJournal, maxTokens: Math.max(state.settings.scribe.maxTokens, 2500), what: '일기' });
+            if (state.diary !== d) return;
+            d.journals ||= {};
+            d.journals[String(name).normalize('NFKC').trim().toLowerCase()] = { name, text: value, upTo: b.last, at: Date.now() };
+            await saveDiary(d).catch(() => {});
+        } catch (e) { notify('error', e?.message || '일기 쓰기 실패', e?.detail); }
+        finally { app.journalBusy.delete(name); ui.render(); }
+    },
+});
+
+/** 채팅을 열 때 지난 이야기 카드 — 같은 채팅을 다시 불러오는 것(CHAT_CHANGED 반복)에는 다시 띄우지 않습니다. */
+let recapShownFor = null;
+function maybeRecap() {
+    const s = state.settings;
+    if (!state.diary || recapShownFor === state.chatId) return;
+    recapShownFor = state.chatId;
+    if (!s.enabled || !s.read.recapOnOpen || !app.recap()) return;
+    ui.showRecap?.();
+    if (s.read.autoTranslate) translateMissing(app.recapTexts()).catch(() => {});
+}
+
 const d0rev = () => state.diary?.rev || 0;
 async function touchBonds() { bump(state.diary); builtCache = null; await saveDiary(state.diary).catch(() => {}); ui.render(); }
 const ui = new DiaryWindow(app);
+globalThis.__bimangrok = app; // 콘솔 점검·내부 시험용
 
 // ---------- 시작 ----------
 (function init() {

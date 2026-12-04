@@ -17,6 +17,7 @@ Rules:
 Return only one JSON object, no code fence, with this shape:
 {
   "title": "short English title for this part (max 8 words)",
+  "logline": "one English sentence (max 25 words) saying what this part is about, like an episode blurb",
   "summary": "English past-tense record, 3-10 sentences, dense with specifics",
   "quotes": ["0-3 lines worth remembering, verbatim in the original language, with speaker: 'Name: line'"],
   "state": {
@@ -57,6 +58,7 @@ export function parseRecord(text) {
     const bp = parseBondParts(obj);
     return {
         title: str(obj.title).slice(0, 120) || 'Untitled',
+        logline: str(obj.logline).slice(0, 300),
         summary: obj.summary.trim(),
         quotes: Array.isArray(obj.quotes) ? obj.quotes.filter(q => typeof q === 'string' && q.trim()).map(q => q.trim()).slice(0, 5) : [],
         state: {
@@ -107,31 +109,40 @@ export function listProfiles(ctx) {
 }
 
 /**
- * 기록 하나를 씁니다. 형식이 깨지거나 거절이면 대체 프로필로 한 번 더 부릅니다. 거절문은 저장하지 않습니다.
- * @returns {Promise<{record:object, profileId:string}>}
+ * 서기 연결로 한 번 묻습니다. parse가 null을 돌려주거나 거절이면 대체 프로필로 한 번 더 부릅니다.
+ * 번역·상대 시점 일기도 이 길을 씁니다.
+ * @returns {Promise<{value:any, profileId:string}>}
  */
-export async function writeRecord(ctx, settings, payload, signal) {
-    const L = settings.scribe;
-    const user = buildUserPrompt(payload);
+export async function askScribe(ctx, settings, { system, user, maxTokens, parse, what = '서기' }, signal) {
+    const L = { ...settings.scribe, ...(maxTokens ? { maxTokens } : {}) };
     const tries = [L.profileId];
     if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
     let last = null;
     for (const pid of tries) {
         let text;
         try {
-            text = pid ? await callProfile(ctx, pid, SYSTEM_PROMPT, user, L, signal) : await callCurrent(ctx, SYSTEM_PROMPT, user, L);
+            text = pid ? await callProfile(ctx, pid, system, user, L, signal) : await callCurrent(ctx, system, user, L);
         } catch (e) {
             if (signal?.aborted) throw new ScribeError('중지했습니다', 'aborted');
-            last = new ScribeError(`서기 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
+            last = new ScribeError(`${what} 호출 실패 (${profileName(ctx, pid)})`, 'call', String(e?.message || e));
             continue;
         }
-        const record = parseRecord(text);
-        if (record) return { record, profileId: pid };
+        const value = parse(text);
+        if (value !== null && value !== undefined) return { value, profileId: pid };
         const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
-        last = new ScribeError(refused ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `서기 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+        last = new ScribeError(refused ? (what === '서기' ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `모델이 ${what} 요청을 거절했습니다 (${profileName(ctx, pid)})`) : `${what} 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
             refused ? 'refused' : 'format', text.slice(0, 300));
     }
-    throw last || new ScribeError('서기 호출 실패', 'call');
+    throw last || new ScribeError(`${what} 호출 실패`, 'call');
+}
+
+/**
+ * 기록 하나를 씁니다. 형식이 깨지거나 거절이면 대체 프로필로 한 번 더 부릅니다. 거절문은 저장하지 않습니다.
+ * @returns {Promise<{record:object, profileId:string}>}
+ */
+export async function writeRecord(ctx, settings, payload, signal) {
+    const { value, profileId } = await askScribe(ctx, settings, { system: SYSTEM_PROMPT, user: buildUserPrompt(payload), parse: parseRecord, what: '서기' }, signal);
+    return { record: value, profileId };
 }
 
 // ---------- 연결 시험 ----------

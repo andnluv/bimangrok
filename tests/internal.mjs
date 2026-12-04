@@ -62,7 +62,7 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
         name: i % 2 ? 'Kai' : '수현', is_user: i % 2 === 0, is_system: false, send_date: 'd' + i,
         mes: i % 2 ? `<details>선택지</details>Kai smiled "레리야" #${i} ${'word '.repeat(words)}` : `나는 고개를 끄덕였다 #${i} ${'말 '.repeat(100)}`,
     });
-    const env = { files, prompts, handlers, toasts, chat, calls: [], saves: 0, popup: 1, scribe: null };
+    const env = { files, prompts, handlers, toasts, chat, calls: [], other: [], otherReply: null, saves: 0, popup: 1, scribe: null };
     const ctx = {
         chat, chatMetadata: prefill?.meta || {}, extensionSettings: { connectionManager: { profiles: [{ id: 'p1', name: 'Flash' }, { id: 'p2', name: 'Backup' }] } },
         mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order: [{ identifier: 'yr-output-lang_ko', enabled: true }] }], prompts: [] },
@@ -77,6 +77,7 @@ function makeEnv({ n = 60, chatId = 'chat-A', words = 300, prefill = null } = {}
         ConnectionManagerRequestService: {
             sendRequest: async (pid, msgs) => {
                 const m = msgs[1].content.match(/messages #(\d+) to #(\d+)/);
+                if (!m) { env.other.push({ pid, system: msgs[0].content, user: msgs[1].content }); return { content: env.otherReply ? env.otherReply(msgs) : '[]' }; }
                 env.calls.push({ pid, from: +m[1], to: +m[2], user: msgs[1].content });
                 if (env.scribe) return env.scribe(pid, m);
                 return { content: JSON.stringify({ title: `Part ${m[1]}-${m[2]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: { location: 'roof' } }) };
@@ -579,6 +580,89 @@ console.log('[v0.3 인연록 — 통합]');
     S.bonds.inject = false; S.inject.scene = false;
     await env.gen();
     ok(!(env.prompts.bimangrok_story?.v || '').includes('<relationships') && !env.prompts.bimangrok_scene?.v, '② ③ 끄기');
+}
+
+// ---------- v0.4 ----------
+console.log('[v0.4 다시 열기 — 순수 함수]');
+{
+    const Rd = await import(R + '/src/reading.js');
+    const Bd = await import(R + '/src/bonds.js');
+    ok(Rd.logline({ summary: 'Kai met 수현 on the roof at night. Then they argued.' }) === 'Kai met 수현 on the roof at night.', '한 줄 줄거리: 첫 문장');
+    ok(Rd.logline({ logline: 'L', summary: 'x' }) === 'L', '한 줄 줄거리: 서기 값 우선');
+    const es = [{ id: 'b', from: { i: 10 }, to: { i: 19 }, title: 'B', summary: 'b.' }, { id: 'a', from: { i: 0 }, to: { i: 9 }, title: 'A', summary: 'a.' }, { id: 'z', from: { i: 20 }, to: { i: 21 }, empty: true }, { id: 'c', from: { i: 22 }, to: { i: 30 }, title: 'C', summary: 'c.', stale: true }];
+    const ep = Rd.episodes(es);
+    ok(ep.length === 3 && ep[0].no === 1 && ep[0].id === 'a' && ep[2].stale, '회차 목록(순서·빈 기록 제외·낡음 표시)');
+    ok(Rd.recapEntries(es, 1).map(e => e.id).join() === 'b', '카드: 낡은 기록 빼고 최근 n개');
+    ok(Rd.chunks(['aaaa', 'bbbb', 'cc'], 8, 10).length === 2 && Rd.chunks(['a', 'b', 'c'], 99, 2).length === 2, '번역 묶음 나누기');
+    ok(JSON.stringify(Rd.parseTranslate('```json\n["가","나"]\n```', 2)) === '["가","나"]' && Rd.parseTranslate('["가"]', 2) === null, '번역 응답 읽기(개수 확인)');
+    const d = {};
+    Rd.putKo(d, 'Hello', '안녕');
+    ok(Rd.koOf(d, 'Hello') === '안녕' && Rd.missingKo(d, ['Hello', 'World', 'World', '']).join() === 'World', '번역 캐시·빠진 것만');
+    const mk = (id, from, to, rec) => ({ id, from: { i: from }, to: { i: to }, ...rec });
+    const e1 = mk('e1', 0, 9, { title: 'Roof', summary: 'Kai kissed 수현 on the roof.', quotes: [], state: { location: 'roof', present: ['Kai'] }, bonds: [{ with: 'Kai', stage: 'lovers', why: 'kiss', callsUser: '레리', userCalls: '', facts: [{ kind: 'secret', text: 'Kai is a spy', knownBy: ['Mira'] }, { kind: 'promise', text: 'Meet at dawn', knownBy: [] }, { kind: 'first', text: 'First kiss', knownBy: ['Kai'] }], intimacy: '' }] });
+    const e2 = mk('e2', 10, 19, { title: 'Market', summary: 'Mira shopped alone.', quotes: [], state: { location: 'market', present: ['Mira'] } });
+    const b = Bd.buildBonds({ entries: [e1, e2], userName: '수현' });
+    const kai = b.bonds.find(x => x.name === 'Kai');
+    const ju = Rd.buildJournal({ bond: kai, userName: '수현', entries: [e1, e2] });
+    ok(ju.includes('Meet at dawn') && ju.includes('First kiss') && !ju.includes('Kai is a spy'), '일기: 그 상대가 아는 항목만', ju);
+    ok(ju.includes('Roof') && !ju.includes('Market'), '일기: 그 상대가 나온 기록만');
+    ok(Rd.parseJournal('짧음') === null && Rd.parseJournal('<think>x</think>' + '가'.repeat(100))?.length === 100, '일기 응답 읽기');
+    const br = Rd.briefing({ title: 'T', date: 'D', scene: Bd.sceneState([e1, e2]), status: { HP: { v: '80' } }, built: b, entries: [e1, e2], names: [{ canon: 'Kai', forms: { ko: '카이' }, variants: [] }], userName: '수현', tr: x => (x === 'lovers' ? '연인' : x), lang: 'ko' });
+    ok(br.includes('## 지금 장면') && br.includes('HP: 80') && br.includes('관계 단계: 연인') && br.includes('Kai is a spy (아는 사람: Mira)') && br.includes('### #10–#19 · Market') && br.includes('Kai (다른 표기: 카이)'), '전략 브리핑 내용', br);
+}
+
+console.log('[v0.4 다시 열기 — 통합]');
+{
+    const env = makeEnv({ chatId: 'chat-R' });
+    env.scribe = (pid, m) => ({ content: JSON.stringify({ title: `Part ${m[1]}`, logline: `Blurb ${m[1]}.`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: { location: 'roof', present: ['Kai'] },
+        bonds: [{ with: 'Kai', stage: 'friends', facts: [{ kind: 'fact', text: `Fact ${m[1]}` }] }] }) });
+    env.otherReply = msgs => {
+        if (msgs[0].content.includes('diary entry')) return '오늘도 레리를 생각했다. '.repeat(10);
+        const arr = JSON.parse(msgs[1].content.slice(msgs[1].content.indexOf('[')));
+        if (msgs[0].content.includes('into natural Korean')) return JSON.stringify(arr.map(x => `한:${x}`));
+        return JSON.stringify(arr.map(x => `EN(${x})`));
+    };
+    const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('ms'); await waitIdle();
+    const app = globalThis.__bimangrok;
+    ok(env.diary().entries[0].logline === 'Blurb 0.', '서기 logline 저장');
+    ok(app.episodes().length === env.diary().entries.length && app.recap()?.entries.length === 3, '회차 목록·지난 이야기 데이터');
+    S.keep.tokens = 3000;
+    await env.gen();
+    const inj = env.prompts.bimangrok_story.v, rev = env.diary().rev;
+    const n = await app.translateMissing(app.visibleTexts());
+    ok(n > 0 && env.other.length >= 1 && env.other[0].system.includes('natural Korean'), '번역 호출', `${n}`);
+    ok(app.ko('Blurb 0.') === '한:Blurb 0.' && env.diary().ko && Object.keys(env.diary().ko).length >= n, '번역 캐시 저장');
+    ok(env.diary().rev === rev, '번역은 기억 판 번호를 올리지 않음');
+    await env.gen();
+    ok(env.prompts.bimangrok_story.v === inj, '번역 뒤에도 주입 문자열 그대로(캐시)');
+    const calls = env.other.length;
+    ok(await app.translateMissing(app.visibleTexts()) === 0 && env.other.length === calls, '번역된 것은 다시 부르지 않음');
+    // 한국어로 고치기 → 그 기록만 영어로
+    const id = env.diary().entries[0].id;
+    await app.editKo({ type: 'entry', id }, '카이가 지붕에서 고백했다.');
+    const e0 = env.diary().entries.find(x => x.id === id);
+    ok(e0.summary === 'EN(카이가 지붕에서 고백했다.)' && e0.edited && app.ko(e0.summary) === '카이가 지붕에서 고백했다.', '한국어 편집 → 영어로 다시 번역, 내가 쓴 한국어 유지');
+    ok(env.diary().rev === rev + 1, '기록 내용을 고치면 판 번호가 오름');
+    // 브리핑
+    const bko = await app.briefing('ko'), ben = await app.briefing('en');
+    ok(bko.startsWith('# 전략 브리핑') && bko.includes('한:') && ben.startsWith('# Strategy briefing') && !ben.includes('한:'), '브리핑 한국어·영어');
+    // 일기
+    await app.writeJournal('Kai');
+    const j = app.journal('Kai');
+    ok(j?.text.startsWith('오늘도 레리를') && j.upTo >= 0 && env.other.at(-1).system.includes('diary entry') && env.other.at(-1).user.includes('[Diary writer] Kai'), '상대 시점 일기 저장');
+    ok(env.diary().rev === rev + 1, '일기는 판 번호를 올리지 않음');
+    // 번역 실패 → 알림, 같은 글을 자동으로 반복해서 부르지 않음
+    env.otherReply = () => 'nope';
+    const e1 = env.diary().entries[1];
+    const d1 = env.diary(); d1.entries[1].summary = 'Changed text.'; d1.rev++;
+    env.files.set(`bimangrok-${d1.id}.json`, JSON.stringify(d1));
+    await env.emit('cc'); await sleep(50);
+    const before = env.other.length;
+    await app.translateMissing(['Changed text.']);
+    await app.translateMissing(['Changed text.']);
+    ok(env.other.length - before === 1 && env.toasts.some(([t, m]) => t === 'error' && /번역/.test(m)), '번역 실패 알림·자동 재시도 없음', `${env.other.length - before}`);
+    ok(S.read.recapOnOpen === true && S.read.autoTranslate === true && S.ui.ko === false, 'v0.4 설정 기본값');
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
