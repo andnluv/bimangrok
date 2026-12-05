@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.4';
+export const VERSION = '0.6.5';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -48,10 +48,13 @@ export const DEFAULTS = Object.freeze({
         depthLayout: 2,
         headerLang: 'auto',     // auto | ko | ja | zh | en
     },
+    translate: {
+        profileId: '',          // '' = 서기 연결과 같음. 번역(한국어 보기·브리핑 한국어판·한국어로 고친 기록의 영어 재번역)만 이 프로필로
+    },
     read: {
         recapOnOpen: true,      // A. 채팅을 열면 지난 이야기 카드
         recapEntries: 3,        // 카드에 넣을 최근 기록 수
-        autoTranslate: true,    // 한국어 보기·카드에서 번역 안 된 글을 서기 연결로 바로 번역
+        autoTranslate: false,   // 한국어 보기·카드에서 번역 안 된 글을 번역 연결로 바로 번역(끄면 [번역하기]를 누를 때만)
         briefRecent: 8,         // 전략 브리핑에 넣을 최근 기록 수
         journalEntries: 12,     // 상대 시점 일기에 넘길 최근 기록 수
     },
@@ -122,8 +125,11 @@ export function normalize(raw) {
             scene: I.scene !== false, sceneDepth: num(I.sceneDepth, 0, 50, 6), depthLayout: 2,
             headerLang: ['auto', 'ko', 'ja', 'zh', 'en'].includes(I.headerLang) ? I.headerLang : 'auto',
         },
+        translate: { profileId: String(r.translate?.profileId || '') },
         read: {
-            recapOnOpen: r.read?.recapOnOpen !== false, recapEntries: num(r.read?.recapEntries, 1, 10, 3), autoTranslate: r.read?.autoTranslate !== false,
+            recapOnOpen: r.read?.recapOnOpen !== false, recapEntries: num(r.read?.recapEntries, 1, 10, 3),
+            // v0.6.5: 자동 번역 기본값을 끔으로 바꿈. 예전 설정(translate 칸 없음)은 저장된 값과 상관없이 끔으로 옮깁니다.
+            autoTranslate: r.translate && typeof r.translate === 'object' ? r.read?.autoTranslate === true : false,
             briefRecent: num(r.read?.briefRecent, 1, 100, 8), journalEntries: num(r.read?.journalEntries, 1, 40, 12),
         },
         layers: {

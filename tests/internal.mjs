@@ -43,6 +43,10 @@ ok(normalize({ keep: { tokens: '' } }).keep.tokens === null, '원문 유지 빈�
 ok(normalize({ keep: { tokens: 500 } }).keep.tokens === 1000, '원문 유지 최소 1000');
 ok(normalize({}).inject.scene === true && normalize({ inject: { scene: false } }).inject.scene === false, '③ 기본 켜짐·끌 수 있음');
 ok(normalize(undefined).enabled === true, '기본값');
+ok(normalize({}).read.autoTranslate === false && normalize({}).translate.profileId === '', '자동 번역 기본 끔·번역 프로필 비움');
+ok(normalize({ read: { autoTranslate: true } }).read.autoTranslate === false, '예전 설정의 자동 번역은 끔으로 옮김');
+ok(normalize({ translate: {}, read: { autoTranslate: true } }).read.autoTranslate === true, 'v0.6.5 이후 켠 자동 번역은 유지');
+ok(normalize({ translate: { profileId: 'p1' } }).translate.profileId === 'p1', '번역 프로필 저장');
 
 console.log('[preset/lang]');
 const yrCtx = order => ({ mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order }], prompts: [{ identifier: 'yr-x-c', name: '선택지 모드' }] } });
@@ -640,7 +644,10 @@ console.log('[v0.4 다시 열기 — 통합]');
     ok(await app.translateMissing(app.visibleTexts()) === 0 && env.other.length === calls, '번역된 것은 다시 부르지 않음');
     // 한국어로 고치기 → 그 기록만 영어로
     const id = env.diary().entries[0].id;
+    S.translate.profileId = 'p2';
     await app.editKo({ type: 'entry', id }, '카이가 지붕에서 고백했다.');
+    ok(env.other.at(-1).pid === 'p2' && env.other.at(-1).system.includes('back into English'), '번역은 번역 프로필로 부름', env.other.at(-1).pid);
+    S.translate.profileId = '';
     const e0 = env.diary().entries.find(x => x.id === id);
     ok(e0.summary === 'EN(카이가 지붕에서 고백했다.)' && e0.edited && app.ko(e0.summary) === '카이가 지붕에서 고백했다.', '한국어 편집 → 영어로 다시 번역, 내가 쓴 한국어 유지');
     ok(env.diary().rev === rev + 1, '기록 내용을 고치면 판 번호가 오름');
@@ -662,7 +669,7 @@ console.log('[v0.4 다시 열기 — 통합]');
     await app.translateMissing(['Changed text.']);
     await app.translateMissing(['Changed text.']);
     ok(env.other.length - before === 1 && env.toasts.some(([t, m]) => t === 'error' && /번역/.test(m)), '번역 실패 알림·자동 재시도 없음', `${env.other.length - before}`);
-    ok(S.read.recapOnOpen === true && S.read.autoTranslate === true && S.ui.ko === false, 'v0.4 설정 기본값');
+    ok(S.read.recapOnOpen === true && S.read.autoTranslate === false && S.ui.ko === false, 'v0.4 설정 기본값(v0.6.5부터 자동 번역 끔)');
 }
 
 // ---------- v0.5 ----------

@@ -731,7 +731,7 @@ Object.assign(app, {
 // 번역·일기는 기억 판 번호(rev)를 올리지 않습니다 — 주입과 상관없어 캐시를 깨지 않게.
 let trJob = null;
 const trFailed = new Set();
-/** 번역 안 된 영어 글을 서기 연결로 번역해 캐시에 넣습니다. 같은 때 여러 번 불러도 한 번만 돕니다. */
+/** 번역 안 된 영어 글을 번역 연결(비우면 서기 연결)로 번역해 캐시에 넣습니다. 같은 때 여러 번 불러도 한 번만 돕니다. */
 async function translateMissing(texts, { retry = false } = {}) {
     while (trJob) { try { await trJob; } catch { /* 앞 작업 오류는 그쪽에서 알림 */ } }
     const d = state.diary;
@@ -743,7 +743,7 @@ async function translateMissing(texts, { retry = false } = {}) {
         for (const part of chunks(todo)) {
             if (state.diary !== d) break;
             try {
-                const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.ko, user: buildTranslate(part), parse: t => parseTranslate(t, part.length), maxTokens: Math.min(8000, Math.max(1500, part.join('').length)), what: '번역' });
+                const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.ko, user: buildTranslate(part), parse: t => parseTranslate(t, part.length), maxTokens: Math.min(8000, Math.max(1500, part.join('').length)), what: '번역', profileId: state.settings.translate.profileId });
                 part.forEach((en, k) => putKo(d, en, value[k]));
                 done += part.length;
             } catch (e) {
@@ -779,7 +779,7 @@ Object.assign(app, {
         if (!d || !k) return;
         let en;
         try {
-            const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.en, user: buildTranslate([k]), parse: t => parseTranslate(t, 1), what: '번역' });
+            const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.en, user: buildTranslate([k]), parse: t => parseTranslate(t, 1), what: '번역', profileId: state.settings.translate.profileId });
             en = value[0];
         } catch (e) { notify('error', `${e?.message || '번역 실패'} — 고친 글을 저장하지 않았습니다`, e?.detail); return; }
         if (!en) return;
