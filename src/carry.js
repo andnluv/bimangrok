@@ -74,7 +74,7 @@ export function personaText(p, name) {
 }
 
 // ---------- 변경 기록 ----------
-export const CHANGE_KIND = { record: '서기 기록', import: '가져오기', carry: '인계', layer: '막·권' };
+export const CHANGE_KIND = { record: '서기 기록', import: '가져오기', carry: '인계', layer: '막·권', names: '이름' };
 export const ITEM_LABEL = { entry: '장', stage: '관계 단계', address: '호칭', fact: '인연 항목', tie: '관계선', thread: '약속·복선', resolved: '풀림', divergence: '달라진 점', names: '이름 제안', act: '막', volume: '권', world: '세계 사실', pin: '못박기' };
 /** 되돌릴 수 있는 항목 종류 */
 export const REVERTIBLE = new Set(['entry', 'fact', 'thread', 'resolved', 'divergence', 'act', 'volume', 'world', 'pin']);

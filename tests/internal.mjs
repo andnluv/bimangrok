@@ -1249,6 +1249,79 @@ console.log('[v0.6.7 — 이름 갈라짐·관계 역전·비밀]');
     ok(again && !again.user.includes('stage: lovers'), '앞 구간 다시 기록: 뒤 관계 단계가 새지 않음', again?.user.slice(0, 300));
 }
 
+console.log('[v0.6.8 — 카드·로어북에서 이름 미리 잡기]');
+{
+    const Sd = await import(R + '/src/seed.js');
+    const N = await import(R + '/src/names.js');
+    ok(JSON.stringify(Sd.splitNames('趙雲 (조운), 字 子龍 / Zhao Yun')) === JSON.stringify(['趙雲', '조운', '子龍', 'Zhao Yun']), '표기 나누기', JSON.stringify(Sd.splitNames('趙雲 (조운), 字 子龍 / Zhao Yun')));
+    ok(Sd.readLine('- **이름:** 장료')?.type === 'name' && Sd.readLine('姓名：张辽')?.names[0] === '张辽' && Sd.readLine('字：文遠')?.type === 'alias', '표시 줄 읽기');
+    ok(Sd.readLine('[Character: Kai Lee]')?.names[0] === 'Kai Lee' && Sd.readLine('Personality: kind') === null && Sd.readLine('그는 상산 출신이다.') === null, '대괄호 형식·다른 표시·문장은 무시');
+    ok(Sd.readLine('이름: 그는 조용하고 말이 없는 사람이다.')?.names.length === 0, '이름 칸에 문장이 오면 이름으로 보지 않음');
+    const lore = { text: '# 趙雲\n姓名：趙雲\n字：子龍\n常山真定人。白馬銀槍。', keys: ['趙雲', '子龍', '조운', '자룡', '상산 조자룡의 창술은 하늘을 찌른다'], title: '趙雲' };
+    let g = Sd.scanSource(lore, 5);
+    ok(g.length === 1 && g[0].join() === '趙雲,子龍', '로어북 항목: 제목줄·이름·자를 한 사람으로', JSON.stringify(g));
+    ok(Sd.scanSource({ text: '# 세계관\n천하가 셋으로 나뉜 시대.', keys: ['삼국'] }, 5).length === 0, '키워드·제목에 없는 제목줄은 이름이 아님');
+    ok(Sd.scanSource({ text: '1\n2\n3\n4\n5\n이름: 늦은이름' }, 5).length === 0 && Sd.scanSource({ text: '1\n2\n3\n4\n5\n이름: 늦은이름' }, 6).length === 1, '앞 N줄만 읽음');
+    const sources = [
+        { label: '카드 三國志: 설명', text: '天下三分之時。', cardName: '三國志', title: '三國志' },
+        { label: '로어북 A: 趙雲', ...lore },
+        { label: '로어북 A: 조운 메모', text: '이름: 조운\n별명: 상산의 백마', keys: [] },
+        { label: '로어북 A: 장료', text: '이름: 장료 (張遼)\n자: 문원', keys: ['장료', '張遼', '文遠'] },
+        { label: '로어북 A: 낙양', text: '후한의 수도. 황궁이 있다.', keys: ['낙양', '洛陽'] },
+        { label: '로어북 A: 두 사람', text: '이름: 대교\n이름: 소교', keys: ['대교', '소교', '교씨 자매'] },
+    ];
+    const r = Sd.scanAll(sources, 5);
+    const zy = r.groups.find(x => x.forms.includes('趙雲'));
+    ok(zy && zy.forms.includes('조운') && zy.forms.includes('子龍') && zy.src.length === 2, '다른 항목의 같은 표기는 한 사람으로 합침', JSON.stringify(zy));
+    ok(zy.kw.includes('자룡') && !zy.kw.some(k => k.includes('창술')), '키워드는 이름처럼 생긴 것만 보조로', JSON.stringify(zy.kw));
+    const zl = r.groups.find(x => x.forms.includes('장료'));
+    ok(zl && zl.forms.join() === '장료,張遼,문원' && zl.kw.join() === '文遠', '한글·한자·자 묶기', JSON.stringify(zl));
+    ok(r.groups.some(x => x.forms[0] === '대교') && r.groups.some(x => x.forms[0] === '소교') && !r.groups.find(x => x.forms[0] === '대교').kw.length, '한 항목에 여러 사람이면 키워드는 붙이지 않음');
+    ok(r.groups.some(x => x.forms[0] === '三國志') && r.missed.some(x => x.label.includes('낙양')) && !r.groups.some(x => x.forms.includes('낙양')), '카드 이름은 늘 후보·표시 없는 항목은 2단계로', JSON.stringify(r.missed.map(x => x.label)));
+    // 명부 제안·승인
+    const names = N.emptyNames();
+    ok(N.addSeedGroups(names, r.groups, Sd.langOf) === r.groups.length, '묶음 제안');
+    ok(N.addSeedGroups(names, r.groups, Sd.langOf) === 0, '다시 가져와도 중복 제안 없음');
+    const pz = names.pending.find(x => x.name === '趙雲');
+    const ez = N.approve(names, pz.id, null, { langOf: Sd.langOf });
+    ok(ez.forms.zh === '趙雲' && ez.forms.ko === '조운' && ez.variants.includes('子龍') && ez.variants.includes('자룡'), '승인하면 표기를 언어 칸·다른 표기로', JSON.stringify(ez));
+    const pl = names.pending.find(x => x.name === '장료');
+    const el = N.approve(names, pl.id, null, { withKw: false, langOf: Sd.langOf });
+    ok(!N.formsOf(el).includes('文遠'), '키워드 표기 빼고 승인');
+    ok(N.addSeedGroups(names, [{ forms: ['趙雲', 'Zhao Yun'], kw: [], src: ['x'] }], Sd.langOf) === 1 && names.pending.at(-1).sameAs === ez.id, '일부가 명부에 있으면 그 항목에 합치는 제안');
+    const pi = names.pending.find(x => x.name === '대교'); N.ignore(names, pi.id);
+    ok(N.addSeedGroups(names, [{ forms: ['대교'], kw: [], src: ['x'] }], Sd.langOf) === 0, '무시한 이름은 다시 제안하지 않음');
+    // 2단계 응답
+    const ps = Sd.parseSeed('<think>x</think>[{"src":1,"names":["洛陽令 曹操","曹孟德"]},{"src":9,"names":[]}]', [{ label: '로어북 A: 낙양' }]);
+    ok(ps?.length === 1 && ps[0].src[0] === '로어북 A: 낙양' && ps[0].ai, '2단계 응답 읽기', JSON.stringify(ps));
+    ok(Sd.chunkSources(Array.from({ length: 30 }, (_, k) => ({ label: `L${k}`, text: 'x'.repeat(500) })), 5, 2000).length > 5, '2단계 묶음 나누기');
+}
+{
+    // 통합: SillyTavern 컨텍스트에서 카드·연결 로어북·채팅 로어북·작가 노트 읽기
+    const env = makeEnv({ n: 4 });
+    env.ctx.characters = [{ name: 'Kai', avatar: 'kai.png', description: 'Name: Kai Lee\nAlias: K', data: { extensions: { world: 'KaiBook' }, character_book: { entries: [{ content: '이름: 내장인물' }] } } }];
+    env.ctx.chatMetadata.world_info = 'ChatBook';
+    env.ctx.chatMetadata.note_prompt = '이름: 미라';
+    const books = { KaiBook: { entries: { 0: { key: ['Ren', '렌'], comment: 'Ren', content: '# Ren\nRen is Kai\'s brother.' }, 1: { key: ['x'], comment: 'off', content: '이름: 꺼진항목', disable: true } } }, ChatBook: { entries: { 0: { key: ['세라'], comment: '세라', content: '이름: 세라' } } }, Global: { entries: { 0: { key: [], content: '이름: 전역인물' } } } };
+    env.ctx.loadWorldInfo = async name => books[name] || null;
+    const S8 = await boot(env, {});
+    S8.scribe.profileId = 'p1';
+    const app = globalThis.__bimangrok;
+    const res = await app.seedNames({ ai: false });
+    const pend = env.diary().names.pending.map(p => [p.name, ...(p.forms || [])].join('/'));
+    ok(res && pend.includes('Kai/Kai Lee/K') && pend.some(x => x.startsWith('Ren')) && pend.includes('세라') && pend.includes('미라'), '카드·연결·채팅 로어북·작가 노트에서 찾음', JSON.stringify(pend));
+    ok(!pend.some(x => /꺼진항목|전역인물|내장인물/.test(x)), '꺼진 항목·전역 로어북·연결 있을 때 내장 로어북은 안 읽음');
+    ok(env.calls.length === 0 && env.other.length === 0, '1단계는 모델 호출 없음');
+    env.otherReply = () => '[{"src":1,"names":["Ghost"]}]';
+    env.ctx.characters[0].description = 'A quiet boy.';
+    const before = env.other.length;
+    await app.seedNames({ ai: true });
+    ok(env.other.length > before && env.other.at(-1).system.includes('list the PEOPLE'), '2단계는 표시 없는 항목만 서기에게');
+    const n = await app.approveSeeds();
+    ok(n > 0 && env.diary().names.list.some(e => e.canon === 'Kai' && N_forms(e).includes('Kai Lee')), '한 번에 승인');
+    function N_forms(e) { return [e.canon, ...Object.values(e.forms || {}), ...(e.variants || [])]; }
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

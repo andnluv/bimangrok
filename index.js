@@ -9,7 +9,8 @@ import { DiaryWindow } from './src/ui.js';
 import { profileName, testProfile, askScribe } from './src/scribe.js';
 import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal, untranslated } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
-import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm, findPendingSame } from './src/names.js';
+import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups } from './src/names.js';
+import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
 import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 import { resolveLayers, planActs, planVolumes, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
@@ -701,7 +702,39 @@ Object.assign(app, {
         ui.render();
     },
     names: () => (state.diary ? names() : null),
-    approveName: async (id, mergeInto) => { approve(names(), id, mergeInto || null); await saveDiary(state.diary).catch(() => {}); ui.render(); },
+    approveName: async (id, mergeInto, opts = {}) => { approve(names(), id, mergeInto || null, { ...opts, langOf }); await saveDiary(state.diary).catch(() => {}); ui.render(); },
+    /** 카드·로어북에서 온 제안을 한 번에 승인(합치기 제안은 그 항목으로, 키워드 표기 포함). */
+    approveSeeds: async () => {
+        const ids = names().pending.filter(p => p.seed).map(p => [p.id, p.sameAs]);
+        for (const [id, into] of ids) approve(names(), id, into || null, { langOf });
+        await saveDiary(state.diary).catch(() => {}); ui.render();
+        return ids.length;
+    },
+    /**
+     * 카드·로어북·채팅 정보의 앞 몇 줄에서 인물 이름을 찾아 제안합니다.
+     * 1단계는 모델 없이, 2단계(설정에서 켰거나 ai:true)는 못 찾은 항목만 서기에게.
+     * @returns {Promise<{sources:number, found:number, added:number, missed:number, ai:number}|null>}
+     */
+    seedNames: async ({ ai = state.settings.names.seedAI } = {}) => {
+        if (!state.diary) return null;
+        const d = state.diary, L = state.settings.names.seedLines;
+        const { sources } = await gatherSources(ctx());
+        const { groups, missed } = scanAll(sources, L);
+        let aiGroups = [];
+        if (ai && missed.length) {
+            for (const part of chunkSources(missed, L)) {
+                try {
+                    const { value } = await askScribe(ctx(), state.settings, { system: SEED_SYSTEM, user: `${buildSeedPrompt(part, L)}\n\n[Task]\nList the people.`, parse: t => parseSeed(t, part), maxTokens: Math.max(state.settings.scribe.maxTokens, 2000), what: '이름 찾기' });
+                    aiGroups.push(...value);
+                } catch (e) { notify('error', e?.message || String(e), e?.detail); break; }
+            }
+        }
+        if (state.diary !== d) return null;
+        const added = addSeedGroups(names(), [...groups, ...aiGroups], langOf);
+        if (added) { logChange(d, 'names', '카드·로어북에서 이름 가져오기', [{ type: 'names', ref: 'seed', text: `${added}개` }]); await saveDiary(d).catch(() => {}); }
+        ui.render();
+        return { sources: sources.length, found: groups.length, added, missed: missed.length, ai: aiGroups.length };
+    },
     ignoreName: async id => { ignore(names(), id); await saveDiary(state.diary).catch(() => {}); ui.render(); },
     saveName: async entry => {
         const e = cleanEntry(entry);

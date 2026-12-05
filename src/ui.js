@@ -602,16 +602,40 @@ export class DiaryWindow {
         const n = this.app.names();
         const KIND = { person: '인물', place: '장소', group: '세력·집단', term: '용어' };
         const wrap = h('div', { class: 'bmr-stack' });
+        // 카드·로어북에서 이름 가져오기
+        const ns = this.app.settings().names;
+        const seed = h('section', { class: 'bmr-card' }, h('h3', {}, '카드·로어북에서 이름 가져오기'),
+            h('p', { class: 'bmr-note' }, `카드(설명·성격·시나리오·첫 메시지), 카드 연결 로어북(없으면 카드 내장), 채팅 로어북, 작가 노트의 항목마다 앞 ${ns.seedLines}줄을 읽어 「이름:」「Name:」「姓名:」「字:」 같은 표시가 붙은 줄에서 인물 이름을 찾습니다. 모델은 부르지 않습니다. 전역 로어북·페르소나는 읽지 않습니다.`));
+        const runSeed = async ai => {
+            if (this.seeding) return;
+            this.seeding = true; this.render();
+            try {
+                const r = await this.app.seedNames({ ai });
+                if (r) globalThis.toastr?.info?.(`항목 ${r.sources}개를 읽어 ${r.found + r.ai}명을 찾았고 새 제안 ${r.added}개를 넣었습니다.${r.missed && !ai ? ` 표시가 없어 건너뛴 항목 ${r.missed}개.` : ''}`, '비망록');
+            } finally { this.seeding = false; this.render(); }
+        };
+        seed.append(h('div', { class: 'bmr-actions' },
+            btn(this.seeding ? '읽는 중…' : '가져오기', () => runSeed(false), { ic: 'download', cls: 'primary', disabled: !!this.seeding }),
+            btn('표시 없는 항목은 서기에게', () => runSeed(true), { ic: 'feather', disabled: !!this.seeding })),
+            h('p', { class: 'bmr-note' }, '두 번째 버튼은 표시를 못 찾은 항목의 앞 줄만 서기 연결로 보내 인물만 고르게 합니다(토큰이 듭니다). 줄 수와 기본 동작은 설정 → 이름에서 바꿉니다.'));
+        wrap.append(seed);
+
         const pend = h('section', { class: 'bmr-card' }, h('h3', {}, `제안 ${n.pending.length}개`));
         if (!n.pending.length) pend.append(h('p', { class: 'bmr-note' }, '서기가 기록할 때 명부에 없는 이름이나 다른 표기를 찾으면 여기에 제안합니다.'));
+        const seeds = n.pending.filter(p => p.seed).length;
+        if (seeds > 1) pend.append(h('div', { class: 'bmr-actions small' }, btn(`카드·로어북 제안 ${seeds}개 모두 승인`, () => this.app.approveSeeds(), { ic: 'check' })));
         for (const p of n.pending) {
             const sel = h('select', { class: 'bmr-input' }, h('option', { value: '' }, '새 이름으로 등록'), ...n.list.map(e => h('option', { value: e.id }, `${e.canon}의 다른 표기로`)));
             sel.value = p.sameAs || '';
+            const kwBox = p.kw?.length ? h('input', { type: 'checkbox', checked: true }) : null;
             pend.append(h('div', { class: 'bmr-field' },
-                h('div', { class: 'bmr-row' }, h('strong', {}, p.name), h('span', { class: 'bmr-meta' }, [KIND[p.kind], p.lang].filter(Boolean).join(' · '))),
+                h('div', { class: 'bmr-row' }, h('strong', {}, p.name), h('span', { class: 'bmr-meta' }, [KIND[p.kind], p.lang, p.seed === 'ai' ? '서기' : p.seed ? '카드·로어북' : ''].filter(Boolean).join(' · '))),
+                p.forms?.length ? h('p', { class: 'bmr-note' }, `같은 사람: ${p.forms.join(', ')}`) : null,
+                kwBox ? h('label', { class: 'bmr-note' }, kwBox, ` 키워드에서: ${p.kw.join(', ')}`) : null,
+                p.src?.length ? h('p', { class: 'bmr-meta' }, `출처: ${p.src.slice(0, 3).join(' · ')}${p.src.length > 3 ? ` 외 ${p.src.length - 3}` : ''}`) : null,
                 p.sameAsText ? h('p', { class: 'bmr-note' }, `서기 판단: 「${p.sameAsText}」와 같은 이름`) : null,
                 sel, h('div', { class: 'bmr-actions small' },
-                    btn('승인', () => this.app.approveName(p.id, sel.value), { ic: 'check', cls: 'primary' }),
+                    btn('승인', () => this.app.approveName(p.id, sel.value, { withKw: kwBox ? kwBox.checked : true }), { ic: 'check', cls: 'primary' }),
                     btn('무시', () => this.app.ignoreName(p.id), { ic: 'x' }))));
         }
         wrap.append(pend);
@@ -921,6 +945,9 @@ export class DiaryWindow {
                 check(s.record.useOriginalInput, '다락방 입력 번역을 썼으면 번역 전 원문으로 유저 글 기록', v => { s.record.useOriginalInput = v; }),
                 check(s.names.propose, '서기가 새 이름·표기를 제안 (이름 탭에서 승인)', v => { s.names.propose = v; }),
                 check(s.names.provisional, '같은 사람이라는 제안은 승인 전에도 인연록에서 합치기 (예: 조운 = 趙雲)', v => { s.names.provisional = v; }),
+                h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '카드·로어북에서 읽을 앞 줄 수'),
+                    h('input', { class: 'bmr-input', type: 'number', min: 1, max: 30, value: s.names.seedLines, onchange: ev => { s.names.seedLines = Math.min(30, Math.max(1, Number(ev.target.value) || 5)); } })),
+                check(s.names.seedAI, '[가져오기]에서 표시 없는 항목도 서기에게 보내기 (토큰이 듦)', v => { s.names.seedAI = v; }),
                 s.names.propose ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '제안받을 종류'),
                     ...[['person', '인물'], ['place', '장소'], ['group', '세력·집단'], ['term', '용어']].map(([k, l]) => check(s.names.kinds.includes(k), l, v => {
                         const set = new Set(s.names.kinds); v ? set.add(k) : set.delete(k); s.names.kinds = set.size ? [...set] : ['person'];
