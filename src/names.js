@@ -60,11 +60,65 @@ export function addProposals(names, proposals, from, kinds = null) {
     return added;
 }
 
-/** 제안 승인. mergeInto가 있으면 그 항목의 다른 표기로, 없으면 새 항목으로. */
-export function approve(names, pendingId, mergeInto = null) {
+/**
+ * 카드·로어북에서 찾은 이름 묶음을 제안으로 넣습니다(묶음 하나 = 한 사람, 표기 여러 개).
+ * 표기가 전부 명부에 있으면 건너뛰고, 일부만 있으면 그 항목에 합치는 제안으로 둡니다.
+ * @param {{forms:string[], kw:string[], src:string[], ai?:boolean}[]} groups
+ * @returns {number} 새 제안 수
+ */
+export function addSeedGroups(names, groups, langOf = () => '') {
+    let added = 0;
+    for (const g of groups || []) {
+        const forms = (g.forms || []).filter(Boolean);
+        if (!forms.length) continue;
+        if (forms.some(f => names.ignored.some(x => norm(x) === norm(f)))) continue;
+        const hits = forms.map(f => findByForm(names, f)).filter(Boolean);
+        const fresh = forms.filter(f => !findByForm(names, f));
+        const kw = (g.kw || []).filter(f => !findByForm(names, f));
+        if (!fresh.length && !kw.length) continue;
+        const keys = new Set([...forms, ...kw].map(norm));
+        const dup = names.pending.find(x => [x.name, ...(x.forms || []), ...(x.kw || [])].some(f => keys.has(norm(f))));
+        if (dup) {
+            // 이미 대기 중인 제안과 겹치면 표기만 보탭니다.
+            const have = new Set([dup.name, ...(dup.forms || [])].map(norm));
+            dup.forms = [...(dup.forms || []), ...fresh.filter(f => !have.has(norm(f)))];
+            dup.kw = [...new Set([...(dup.kw || []), ...kw])].filter(f => !dup.forms.some(x => norm(x) === norm(f)) && norm(f) !== norm(dup.name));
+            dup.src = [...new Set([...(dup.src || []), ...(g.src || [])])];
+            continue;
+        }
+        const head = fresh[0] || kw[0];
+        names.pending.push({ id: uid(), name: head, lang: langOf(head), kind: 'person', forms: fresh.filter(f => f !== head), kw: kw.filter(f => f !== head),
+            sameAs: hits[0]?.id || null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', at: Date.now() });
+        added++;
+    }
+    if (names.pending.length > 300) names.pending.splice(0, names.pending.length - 300);
+    return added;
+}
+
+/** 표기 하나를 항목에 넣습니다(언어 칸이 비어 있으면 그 칸, 아니면 다른 표기). */
+function putForm(target, form, lang) {
+    if (!form || formsOf(target).some(x => norm(x) === norm(form))) return;
+    if (lang && !target.forms[lang]) target.forms[lang] = form;
+    else target.variants.push(form);
+}
+
+/**
+ * 제안 승인. mergeInto가 있으면 그 항목의 다른 표기로, 없으면 새 항목으로.
+ * 카드·로어북 묶음 제안은 표기 전부를 넣고, withKw가 false면 키워드에서 온 표기는 뺍니다.
+ */
+export function approve(names, pendingId, mergeInto = null, { withKw = true, langOf = null } = {}) {
     const k = names.pending.findIndex(x => x.id === pendingId);
     if (k < 0) return null;
     const p = names.pending[k];
+    if (p.forms || p.kw) {
+        names.pending.splice(k, 1);
+        const lg = f => (langOf ? langOf(f) : '');
+        const all = [p.name, ...(p.forms || []), ...(withKw ? p.kw || [] : [])];
+        let target = mergeInto ? names.list.find(e => e.id === mergeInto) : null;
+        if (!target) { target = { id: uid(), canon: p.name, kind: p.kind || 'person', forms: lg(p.name) ? { [lg(p.name)]: p.name } : {}, variants: [] }; names.list.push(target); }
+        for (const f of all) putForm(target, f, lg(f));
+        return target;
+    }
     names.pending.splice(k, 1);
     const target = mergeInto ? names.list.find(e => e.id === mergeInto) : null;
     if (target) {
@@ -79,7 +133,9 @@ export function approve(names, pendingId, mergeInto = null) {
 export function ignore(names, pendingId) {
     const k = names.pending.findIndex(x => x.id === pendingId);
     if (k < 0) return;
-    names.ignored.push(names.pending[k].name);
+    const p = names.pending[k];
+    names.ignored.push(p.name, ...(p.forms || []));
+    if (names.ignored.length > 500) names.ignored.splice(0, names.ignored.length - 500);
     names.pending.splice(k, 1);
 }
 
