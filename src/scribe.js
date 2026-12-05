@@ -124,11 +124,11 @@ export function listProfiles(ctx) {
 
 /**
  * 서기 연결로 한 번 묻습니다. 호출 실패·거절·빈 응답일 때만 대체 프로필로 한 번 더 부릅니다.
- * 번역·상대 시점 일기도 이 길을 씁니다.
+ * 번역·상대 시점 일기도 이 길을 씁니다. profileId를 주면 서기 연결 대신 그 프로필을 먼저 부릅니다(번역 연결).
  * @returns {Promise<{value:any, profileId:string}>}
  */
-export async function askScribe(ctx, settings, { system, user, maxTokens, parse, what = '서기' }, signal) {
-    const L = { ...settings.scribe, ...(maxTokens ? { maxTokens } : {}) };
+export async function askScribe(ctx, settings, { system, user, maxTokens, parse, what = '서기', profileId }, signal) {
+    const L = { ...settings.scribe, ...(maxTokens ? { maxTokens } : {}), ...(profileId ? { profileId } : {}) };
     const tries = [L.profileId];
     if (L.fallbackProfileId && L.fallbackProfileId !== L.profileId) tries.push(L.fallbackProfileId);
     let last = null;
