@@ -14,6 +14,7 @@ Rules:
 - When knowledge is limited, say who knows (e.g. "told only Y", "X overheard").
 - The "Previous record" is context only. Do not repeat it.
 - If a Name roster is given, write each listed name in its roster form, even when the excerpt spells it differently.
+- In name fields ("with", "from", "to", "present", "known_by", "who"), write the bare name only: no titles, honorifics or notes in parentheses (write "趙雲", not "趙雲將軍" or "趙雲（子龍）"). Write the User character with the exact name given as [User character].
 
 Return only one JSON object, no code fence, with this shape:
 {

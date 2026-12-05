@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.6';
+export const VERSION = '0.6.7';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -27,7 +27,7 @@ export const DEFAULTS = Object.freeze({
         jumpRatio: 0.5,         // 직전값(또는 최대치) 대비 이 비율보다 크게 바뀌면 급변
         rules: {},              // { 카드키: 규칙 }
     },
-    names: { propose: true, kinds: ['person'] },   // D. 서기가 새 이름·표기를 제안 (kinds: 제안받을 종류)
+    names: { propose: true, kinds: ['person'], provisional: true },   // D. 서기가 새 이름·표기를 제안 (kinds: 제안받을 종류, provisional: 명부의 누구와 같다는 제안은 승인 전에도 인연록에서 합침)
     bonds: {
         enabled: true,          // B. 인연록 — 서기에게 관계 변화를 함께 받음
         inject: true,           // ② 장면에 있는 상대의 인연록을 ① 아래에 붙여 넣음
@@ -116,7 +116,7 @@ export function normalize(raw) {
             stripCodeBlocks: R.stripCodeBlocks !== false, extraRegex: String(R.extraRegex || ''), useOriginalInput: R.useOriginalInput !== false,
         },
         status: normStatus(r.status),
-        names: { propose: r.names?.propose !== false, kinds: Array.isArray(r.names?.kinds) && r.names.kinds.filter(k => ['person', 'place', 'group', 'term'].includes(k)).length ? r.names.kinds.filter(k => ['person', 'place', 'group', 'term'].includes(k)) : ['person'] },
+        names: { propose: r.names?.propose !== false, provisional: r.names?.provisional !== false, kinds: Array.isArray(r.names?.kinds) && r.names.kinds.filter(k => ['person', 'place', 'group', 'term'].includes(k)).length ? r.names.kinds.filter(k => ['person', 'place', 'group', 'term'].includes(k)) : ['person'] },
         bonds: {
             enabled: r.bonds?.enabled !== false, inject: r.bonds?.inject !== false, filterKnowledge: r.bonds?.filterKnowledge !== false,
             itemsPerBond: num(r.bonds?.itemsPerBond, 1, 60, 12), sceneHistory: num(r.bonds?.sceneHistory, 0, 10, 3), budget: num(r.bonds?.budget, 300, 30000, 3000),

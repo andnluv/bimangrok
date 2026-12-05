@@ -9,8 +9,9 @@ import { DiaryWindow } from './src/ui.js';
 import { profileName, testProfile, askScribe } from './src/scribe.js';
 import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal, untranslated } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
-import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm } from './src/names.js';
-import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
+import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm, findPendingSame } from './src/names.js';
+import { nameKey } from './src/namekey.js';
+import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 import { resolveLayers, planActs, planVolumes, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
 import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
@@ -66,10 +67,12 @@ const recorder = new Recorder({
     getCtx: ctx, getSettings: () => state.settings, save: saveDiary,
     onChange: () => { if (ui.isOpen) ui.render(); }, notify,
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
-    getRoster: () => ({
+    // 서기에게 보내는 인연록·약속 목록은 이번 구간보다 앞선 기록만으로 접습니다.
+    // (앞쪽 구간을 늦게 다시 기록할 때 뒤 이야기의 관계 단계가 앞 기록으로 새어 들어가 현재 관계를 덮어쓰지 않게)
+    getRoster: (batch) => ({
         roster: state.diary ? [personaRoster(), rosterText(names())].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
-        userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(built()) : '',
-        askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlot()) : '',
+        userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(builtBefore(batch?.from)) : '',
+        askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlotBefore(batch?.from)) : '',
     }),
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
@@ -88,8 +91,9 @@ const resolveName = n => {
     const s = String(n || '').trim();
     if (!s || !state.diary) return s;
     const me = ctx().name1 || '', p = personaOf(state.settings, me);
-    if (me && p?.forms?.some(f => f.normalize('NFKC').trim().toLowerCase() === s.normalize('NFKC').trim().toLowerCase())) return me;
-    return findByForm(names(), s)?.canon || s;
+    const k = nameKey(s);
+    if (me && (nameKey(me) === k || p?.forms?.some(f => nameKey(f) === k))) return me;
+    return findByForm(names(), s)?.canon || (state.settings.names.provisional ? findPendingSame(names(), s)?.canon : '') || s;
 };
 // ---------- 페르소나 공용 명부 ----------
 const persona = () => personaOf(state.settings, ctx().name1 || '');
@@ -98,15 +102,23 @@ function personaRoster() {
     const me = ctx().name1 || '', p = persona();
     return me && p?.forms?.length ? `${me} (also: ${p.forms.join(', ')}) — the user's character` : '';
 }
+/** 명부·페르소나의 모든 표기 — 인연록에서 호칭을 뗄 때 '아는 이름'으로 씁니다. */
+const knownNames = () => [...names().list.flatMap(formsOf), ...(state.settings.names.provisional ? names().pending.filter(x => x.sameAs).map(x => x.name) : []), ...(persona()?.forms || [])];
 let builtCache = null;
-const namesKey = () => hash(JSON.stringify(names().list));
+const namesKey = () => hash(JSON.stringify([names().list, state.settings.names.provisional ? names().pending.filter(x => x.sameAs).map(x => [x.name, x.sameAs]) : 0]));
 /** 기억 판 번호가 같으면 접은 결과를 다시 씁니다. */
 function built() {
     const d = state.diary, key = `${d.id}|${d.rev || 0}|${d.entries.length}|${state.settings.bonds.sceneHistory}|${ctx().name1 || ''}|${namesKey()}|${personaHash()}`;
     if (builtCache?.key === key) return builtCache.v;
-    const v = buildBonds({ entries: d.entries, overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory, base: carryBase(d), baseTies: d.carry?.ties || [] });
+    const v = buildBonds({ entries: d.entries, overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory, base: carryBase(d), baseTies: d.carry?.ties || [], knownNames: knownNames() });
     builtCache = { key, v };
     return v;
+}
+/** 메시지 before보다 앞에서 끝난 기록만으로 접은 인연록(서기용). 뒤 기록이 없으면 그냥 built(). */
+function builtBefore(before) {
+    const d = state.diary;
+    if (before == null || !d.entries.some(e => e.to.i >= before)) return built();
+    return buildBonds({ entries: d.entries.filter(e => e.to.i < before), overlay: overlay(), resolve: resolveName, userName: ctx().name1 || '', sceneKeep: state.settings.bonds.sceneHistory, base: carryBase(d), baseTies: d.carry?.ties || [], knownNames: knownNames() });
 }
 // ---------- 약속·복선, 원작과 달라진 점 ----------
 const plotOverlay = () => (state.diary.plot ||= emptyPlot());
@@ -117,6 +129,11 @@ function builtPlot() {
     const v = buildPlot({ entries: d.entries, overlay: plotOverlay() });
     plotCache = { key, v };
     return v;
+}
+function builtPlotBefore(before) {
+    const d = state.diary;
+    if (before == null || !d.entries.some(e => e.to.i >= before)) return builtPlot();
+    return buildPlot({ entries: d.entries.filter(e => e.to.i < before), overlay: plotOverlay() });
 }
 
 // ---------- 막·권 ----------
@@ -708,7 +725,7 @@ Object.assign(app, {
     hideItem: async id => { editItem(overlay(), id, { hidden: true }); await touchBonds(); },
     editItem: async (id, patch) => { editItem(overlay(), id, patch); await touchBonds(); },
     restoreItems: async () => { overlay().edits = {}; await touchBonds(); },
-    hideTie: async (from, to) => { const o = overlay(); o.ties ||= {}; o.ties[`${String(from).normalize('NFKC').trim().toLowerCase()}>${String(to).normalize('NFKC').trim().toLowerCase()}`] = { hidden: true }; await touchBonds(); },
+    hideTie: async (from, to) => { const o = overlay(); o.ties ||= {}; o.ties[`${bondKey(from)}>${bondKey(to)}`] = { hidden: true }; await touchBonds(); },
     /** 같은 사람이 다른 이름으로 갈라졌으면 명부에서 합칩니다(대표 표기 = into). */
     mergeBond: async (from, into) => {
         if (!from || !into || from === into) return;
@@ -720,7 +737,7 @@ Object.assign(app, {
         if (src && src !== target) n.list = n.list.filter(x => x !== src);
         for (const f of forms) if (f && f !== target.canon && !(target.variants || []).includes(f)) (target.variants ||= []).push(f);
         // 못박기도 옮깁니다
-        const o = overlay(), k = s0 => String(s0).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+        const o = overlay(), k = bondKey;
         for (const f of forms) { const pins = o.pins[k(f)]; if (pins && k(f) !== k(target.canon)) { (o.pins[k(target.canon)] ||= []).push(...pins.map(p => ({ ...p, name: target.canon }))); delete o.pins[k(f)]; } }
         await touchBonds();
     },

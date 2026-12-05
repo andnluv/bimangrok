@@ -1188,6 +1188,67 @@ console.log('[v0.6.1 점검 수정 — 통합]');
     ok(st.length && Math.ceil(st.length / 4) <= 1000 && st.includes('Old part 199') && !st.includes('Old part 0\n'), '이어서 인계할 때 예산 안에서 최신 줄거리를 남김', `${st.length}`);
 }
 
+console.log('[v0.6.7 — 이름 갈라짐·관계 역전·비밀]');
+{
+    const NK = await import(R + '/src/namekey.js');
+    const Bd = await import(R + '/src/bonds.js');
+    const N = await import(R + '/src/names.js');
+    ok(NK.nameKey('趙雲（子龍）') === NK.nameKey('赵云') && NK.nameKey('張遼') === NK.nameKey('张辽'), '번체·간체·괄호 메모를 같은 열쇠로');
+    ok(NK.stripNotes('조운 (자룡)') === '조운' && NK.stripNotes('Kai [the spy]') === 'Kai' && NK.stripNotes('(무명)') === '(무명)', '괄호 메모 떼기');
+    const known = k => ['조운', '趙雲'.replace('趙', '赵').replace('雲', '云'), 'kai'].includes(k);
+    ok(NK.titleBase('조운 장군', known) === '조운' && NK.titleBase('趙雲將軍', known) && NK.titleBase('Lord Kai', known) === 'kai', '아는 이름의 호칭 떼기');
+    ok(NK.titleBase('공손찬', known) === null && NK.titleBase('조운', known) === null, '모르는 이름·호칭 없는 이름은 그대로');
+    const mk = (id, from, to, bonds, extra = {}) => ({ id, from: { i: from }, to: { i: to }, title: id, summary: id, quotes: [], state: {}, bonds, ties: [], ...extra });
+    const es = [
+        mk('a', 0, 9, [{ with: '趙雲', stage: 'strangers', facts: [{ kind: 'fact', text: 'met at the gate', knownBy: [] }] }]),
+        mk('b', 10, 19, [{ with: '赵云', stage: 'friends', facts: [] }]),
+        mk('c', 20, 29, [{ with: '趙雲將軍', stage: 'mutual crush', facts: [] }]),
+        mk('d', 30, 39, [{ with: '趙雲（子龍）', stage: 'lovers', facts: [] }, { with: '서문청하 공자', stage: 'x', facts: [] }]),
+        mk('e', 40, 49, [{ with: '조운 장군', stage: 'allies', facts: [] }, { with: '조운', stage: 'allies', facts: [] }, { with: '공손찬', stage: 'rivals', facts: [] }]),
+    ];
+    const b = Bd.buildBonds({ entries: es, userName: '서문청하' });
+    const zy = b.bonds.filter(x => NK.nameKey(x.name) === NK.nameKey('趙雲'));
+    ok(zy.length === 1 && zy[0].stage === 'lovers' && zy[0].stageHistory.length === 4, '번체·간체·호칭·괄호로 갈라지지 않음', JSON.stringify(b.bonds.map(x => x.name)));
+    ok(b.bonds.filter(x => x.name.startsWith('조운')).length === 1 && b.bonds.some(x => x.name === '공손찬'), '한글 이름도 호칭으로 갈라지지 않음·모르는 이름은 그대로');
+    ok(!b.bonds.some(x => x.name.startsWith('서문청하')), '호칭 붙은 유저 이름도 유저로 인식');
+    // 명부(승인)로 한자·한글 합치기 + 승인 전 임시 합치기
+    const names = N.emptyNames();
+    const ent = N.approve(names, (N.addProposals(names, [{ name: '趙雲', lang: 'zh', kind: 'person' }], 'x'), names.pending[0].id));
+    N.addProposals(names, [{ name: '조운', lang: 'ko', kind: 'person', same_as: '赵云' }], 'y');
+    ok(N.findByForm(names, '赵云')?.id === ent.id && N.findPendingSame(names, '조운')?.id === ent.id, '명부 찾기는 간체로도·same_as 제안은 승인 전 임시 합치기');
+    const res = n => N.findByForm(names, n)?.canon || N.findPendingSame(names, n)?.canon || n;
+    const b2 = Bd.buildBonds({ entries: es, resolve: res, userName: '서문청하' });
+    const b2b = Bd.buildBonds({ entries: [mk('z', 0, 9, [{ with: '조운 장군', stage: 'allies', facts: [] }])], resolve: res, userName: '서문청하', knownNames: N.formsOf(ent).concat('조운') });
+    ok(b2b.bonds.length === 1 && b2b.bonds[0].name === '趙雲', '호칭 붙은 한글 표기만 나와도 명부 이름으로', JSON.stringify(b2b.bonds.map(x => x.name)));
+    ok(b2.bonds.filter(x => x.name === '趙雲').length === 1 && !b2.bonds.some(x => x.name.startsWith('조운')), '한자·한글 표기 합치기(명부)', JSON.stringify(b2.bonds.map(x => x.name)));
+    // 예전 열쇠로 저장된 못박기·숨긴 관계선
+    const ov = { pins: { '趙雲': [{ id: 'p', name: '趙雲', text: 'sworn brother' }] }, edits: {}, ties: { '張遼>趙雲': { hidden: true } } };
+    const b3 = Bd.buildBonds({ entries: [...es, mk('f', 50, 59, [], { ties: [{ from: '张辽', to: '赵云', feeling: 'rival of' }] })], overlay: ov, userName: '서문청하' });
+    ok(b3.bonds.find(x => NK.nameKey(x.name) === NK.nameKey('趙雲'))?.pins.length === 1 && b3.ties.length === 0, '예전 열쇠의 못박기·숨긴 관계선도 이어짐');
+    // 비밀: 유저만 아는 것은 보이되 상대는 모른다고 표시, 남만 아는 것은 계속 거름
+    const sec = Bd.buildBonds({ entries: [mk('s', 0, 9, [{ with: 'Kai', facts: [{ kind: 'secret', text: 'User is the heir', knownBy: ['수현'] }, { kind: 'secret', text: 'Kai is a spy', knownBy: ['Mira'] }, { kind: 'secret', text: 'Shared plan', knownBy: ['수현', 'Mira'] }] }])], userName: '수현' });
+    const st = Bd.bondsText({ built: sec, present: ['Kai'], userName: '수현', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } });
+    ok(st.includes('User is the heir (known only to: 수현; Kai does NOT know this)') && !st.includes('Kai is a spy') && st.includes('Shared plan (known only to: 수현, Mira; Kai does NOT know this)'), '유저가 아는 비밀은 상대 모름 표시', st);
+    ok(Bd.bondsText({ built: sec, present: ['Kai (spy)'], userName: '수현', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } }).includes('## Kai'), '장면 인물 이름도 괄호 메모를 떼고 맞춤');
+}
+{
+    // 앞 구간을 늦게 기록할 때 서기에게 뒤 이야기의 인연록을 보내지 않음
+    const env = makeEnv();
+    env.ctx.name1 = '수현'; env.ctx.name2 = 'Kai';
+    env.scribe = (pid, m) => ({ content: JSON.stringify({ title: `P${m[1]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: {}, bonds: [{ with: 'Kai', stage: Number(m[1]) === 0 ? 'friends' : 'lovers', facts: [] }] }) });
+    await boot(env, { record: { autoLimitBatches: 50 } });
+    await env.emit('ms'); await waitIdle();
+    const d = env.diary();
+    ok(d.entries.length >= 2, '기록 여러 장');
+    const app = globalThis.__bimangrok;
+    const first = d.entries[0];
+    const before = env.calls.length;
+    await app.deleteEntry(first.id);
+    await env.emit('ms'); await waitIdle();
+    const again = env.calls.slice(before).find(c => /messages #0 to/.test(c.user));
+    ok(again && !again.user.includes('stage: lovers'), '앞 구간 다시 기록: 뒤 관계 단계가 새지 않음', again?.user.slice(0, 300));
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

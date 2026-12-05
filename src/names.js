@@ -6,7 +6,9 @@
 export const LANGS = ['ko', 'zh', 'ja', 'en'];
 export const KIND_LABEL = { person: '인물', place: '장소', group: '세력·집단', term: '용어' };
 const uid = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+import { nameKey } from './namekey.js';
+// 표기 비교는 괄호 메모·번체/간체 차이를 무시합니다(namekey.js).
+const norm = nameKey;
 
 export function emptyNames() { return { list: [], pending: [], ignored: [] }; }
 
@@ -17,6 +19,16 @@ export function formsOf(e) {
 export function findByForm(names, form) {
     const f = norm(form);
     return names.list.find(e => formsOf(e).some(x => norm(x) === f)) || null;
+}
+
+/**
+ * 승인 전 임시 합치기: 서기가 "명부의 누구와 같은 사람"(same_as)이라고 제안한 표기면 그 대표 표기.
+ * 명부 자체는 바꾸지 않습니다. 제안을 무시하면 합치기도 풀립니다.
+ */
+export function findPendingSame(names, form) {
+    const f = norm(form);
+    const p = names.pending.find(x => x.sameAs && norm(x.name) === f);
+    return p ? names.list.find(e => e.id === p.sameAs) || null : null;
 }
 
 /** 서기에게 보내는 명부(대표 표기 한 줄씩) */
