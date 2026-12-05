@@ -1,13 +1,14 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.5';
+export const VERSION = '0.6.6';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
     scribe: {
         profileId: '',          // '' = 지금 쓰는 연결(generateRaw)
         fallbackProfileId: '',  // 거절·형식 오류 때 다시 요청할 프로필
-        maxTokens: 1500,
+        maxTokens: 8000,        // 추론 모델은 생각에도 응답 토큰을 써서, 작으면 기록이 잘려 형식 오류가 남
+        tokLayout: 2,
         temperature: 0.3,
         reasoningOff: true,
     },
@@ -105,7 +106,8 @@ export function normalize(raw) {
         enabled: r.enabled !== false,
         scribe: {
             profileId: String(L.profileId || ''), fallbackProfileId: String(L.fallbackProfileId || ''),
-            maxTokens: num(L.maxTokens, 300, 8000, 1500),
+            // v0.6.6: 기본 8000. 예전 설정에서 8000보다 작게 저장된 값은 한 번 8000으로 옮깁니다.
+            maxTokens: (r.scribe || r.librarian || {}).tokLayout === 2 ? num(L.maxTokens, 300, 32000, 8000) : Math.max(8000, num(L.maxTokens, 300, 32000, 8000)), tokLayout: 2,
             temperature: Math.min(2, Math.max(0, Number.isFinite(Number(L.temperature)) ? Number(L.temperature) : 0.3)),
             reasoningOff: L.reasoningOff !== false,
         },
