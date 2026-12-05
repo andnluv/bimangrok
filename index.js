@@ -743,7 +743,7 @@ async function translateMissing(texts, { retry = false } = {}) {
         for (const part of chunks(todo)) {
             if (state.diary !== d) break;
             try {
-                const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.ko, user: buildTranslate(part), parse: t => parseTranslate(t, part.length), maxTokens: Math.min(8000, Math.max(1500, part.join('').length)), what: '번역', profileId: state.settings.translate.profileId });
+                const { value } = await askScribe(ctx(), state.settings, { system: TRANSLATE_SYSTEM.ko, user: buildTranslate(part), parse: t => parseTranslate(t, part.length), what: '번역', profileId: state.settings.translate.profileId });
                 part.forEach((en, k) => putKo(d, en, value[k]));
                 done += part.length;
             } catch (e) {

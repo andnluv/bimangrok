@@ -685,9 +685,9 @@ export class DiaryWindow {
     tokenGuide(save) {
         const s = this.app.settings();
         const presets = [
-            ['1:1 봇', '캐릭터 하나, 월드인포가 적은 채팅', { keep: 40000, batch: 6000, story: 6000, bonds: 2000, max: 1500 }],
-            ['다인 봇 · 월드인포 많음', '등장인물이 여럿이고 로어북이 컨텍스트를 많이 쓰는 채팅', { keep: 30000, batch: 8000, story: 8000, bonds: 4000, max: 2000 }],
-            ['장기 채팅', '메시지가 수백~수천 개 쌓인 채팅(막·권 요약 켜기 권장)', { keep: 30000, batch: 8000, story: 10000, bonds: 3000, max: 2000 }],
+            ['1:1 봇', '캐릭터 하나, 월드인포가 적은 채팅', { keep: 40000, batch: 6000, story: 6000, bonds: 2000, max: 12000 }],
+            ['다인 봇 · 월드인포 많음', '등장인물이 여럿이고 로어북이 컨텍스트를 많이 쓰는 채팅', { keep: 30000, batch: 8000, story: 8000, bonds: 4000, max: 12000 }],
+            ['장기 채팅', '메시지가 수백~수천 개 쌓인 채팅(막·권 요약 켜기 권장)', { keep: 30000, batch: 8000, story: 10000, bonds: 3000, max: 12000 }],
         ];
         const cur = { keep: s.keep.tokens, batch: s.record.batchTokens, story: s.inject.storyBudget, bonds: s.bonds.budget, max: s.scribe.maxTokens };
         const fmtv = v => (v ? Number(v).toLocaleString() : '—');
@@ -910,7 +910,7 @@ export class DiaryWindow {
                 field('대체 프로필', profileSelect(s.scribe.fallbackProfileId, v => { s.scribe.fallbackProfileId = v; save(); }, '없음'),
                     '서기가 거절하거나 형식이 깨졌을 때 한 번 더 부를 프로필입니다. 거절문은 저장하지 않습니다.'),
                 this.testBlock(),
-                field('최대 응답 토큰', numInput(s.scribe.maxTokens, v => { s.scribe.maxTokens = Number(v) || 1500; }, { min: 300, max: 8000 })),
+                field('최대 응답 토큰', numInput(s.scribe.maxTokens, v => { s.scribe.maxTokens = Number(v) || 12000; }, { min: 300, max: 32000, step: 500 }), '서기·번역·막·권 요약·일기에 같이 씁니다. 추론 모델은 생각에도 이 몫을 써서 작으면 응답이 잘려 오류가 납니다. 12000 권장.'),
                 field('온도', numInput(s.scribe.temperature, v => { s.scribe.temperature = Number(v); }, { min: 0, max: 2, step: 0.05 })),
                 check(s.scribe.reasoningOff, '추론 끄기 (프로필 호출 때 추론 내용을 요청하지 않음)', v => { s.scribe.reasoningOff = v; })),
             section('기록',
