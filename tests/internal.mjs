@@ -47,7 +47,7 @@ ok(normalize({}).read.autoTranslate === false && normalize({}).translate.profile
 ok(normalize({ read: { autoTranslate: true } }).read.autoTranslate === false, '예전 설정의 자동 번역은 끔으로 옮김');
 ok(normalize({ translate: {}, read: { autoTranslate: true } }).read.autoTranslate === true, 'v0.6.5 이후 켠 자동 번역은 유지');
 ok(normalize({ translate: { profileId: 'p1' } }).translate.profileId === 'p1', '번역 프로필 저장');
-ok(normalize({}).scribe.maxTokens === 12000 && normalize({ scribe: { maxTokens: 1500 } }).scribe.maxTokens === 12000, '서기 응답 기본 12000·예전 값 이동');
+ok(normalize({}).scribe.maxTokens === 8000 && normalize({ scribe: { maxTokens: 1500 } }).scribe.maxTokens === 8000, '서기 응답 기본 8000·예전 값 이동');
 ok(normalize({ scribe: { maxTokens: 4000, tokLayout: 2 } }).scribe.maxTokens === 4000 && normalize({ scribe: { maxTokens: 50000, tokLayout: 2 } }).scribe.maxTokens === 32000, '이동 뒤 직접 바꾼 값 유지·상한 32000');
 
 console.log('[preset/lang]');
