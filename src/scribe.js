@@ -85,7 +85,7 @@ export function buildUserPrompt({ previous, lines, from, to, roster = '', askNam
     const us = userName ? `[User character] ${userName}\n\n` : '';
     const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
     const pl = askPlot ? `[Story threads — current, context only]\n${plot || 'Open threads: (none)'}\n\n` : '';
-    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
+    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ` Include "names"${Array.isArray(askNames) ? ` — only kind ${askNames.join(', ')}; skip every other kind` : ''}.` : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {
@@ -123,7 +123,7 @@ export function listProfiles(ctx) {
 }
 
 /**
- * 서기 연결로 한 번 묻습니다. parse가 null을 돌려주거나 거절이면 대체 프로필로 한 번 더 부릅니다.
+ * 서기 연결로 한 번 묻습니다. 호출 실패·거절·빈 응답일 때만 대체 프로필로 한 번 더 부릅니다.
  * 번역·상대 시점 일기도 이 길을 씁니다.
  * @returns {Promise<{value:any, profileId:string}>}
  */
@@ -144,8 +144,13 @@ export async function askScribe(ctx, settings, { system, user, maxTokens, parse,
         const value = parse(text);
         if (value !== null && value !== undefined) return { value, profileId: pid };
         const refused = !text.trim() || REFUSAL.test(text.slice(0, 400));
-        last = new ScribeError(refused ? (what === '서기' ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `모델이 ${what} 요청을 거절했습니다 (${profileName(ctx, pid)})`) : `${what} 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
+        if (!refused) console.warn(`[비망록] ${what} 응답 형식 오류 (${profileName(ctx, pid)}) — 앞부분:`, text.slice(0, 500), '… 뒷부분:', text.slice(-200));
+        const err = new ScribeError(refused ? (what === '서기' ? `서기가 기록을 거절했습니다 (${profileName(ctx, pid)})` : `모델이 ${what} 요청을 거절했습니다 (${profileName(ctx, pid)})`) : `${what} 응답 형식이 맞지 않습니다 (${profileName(ctx, pid)})`,
             refused ? 'refused' : 'format', text.slice(0, 300));
+        // 응답은 왔는데 형식만 틀린 경우는 대체 프로필로 넘기지 않습니다(같은 요청을 두 번 쓰지 않게).
+        // 대체 프로필은 호출 실패·거절·빈 응답일 때만 씁니다.
+        if (!refused) throw err;
+        last = err;
     }
     throw last || new ScribeError(`${what} 호출 실패`, 'call');
 }

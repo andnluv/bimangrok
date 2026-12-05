@@ -1,6 +1,6 @@
 /* 비망록 · DIARY — 창 스타일. 테마 4종은 다락방 팔레트를 따릅니다. */
 .bmr-overlay {
-    position: fixed; inset: 0; z-index: 10050;
+    position: fixed; inset: 0; z-index: 99990; touch-action: manipulation;
     display: flex; align-items: center; justify-content: center;
     background: rgba(0, 0, 0, .42);
     padding: 16px;
@@ -15,9 +15,6 @@
     font-family: "Pretendard", "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
     font-size: 14px; line-height: 1.55; overflow: hidden;
 }
-.bmr-win[data-theme="nocturne"], .bmr-recap[data-theme="nocturne"] { --bg: #0F1217; --surface: #181C24; --raised: #1D222C; --text: #EEF1F5; --muted: #A8B0BE; --accent: #C3CAD6; --border: #3A414E; --danger: #E38C80; --warn: #E3C07A; --shadow: rgba(0, 0, 0, .55); }
-.bmr-win[data-theme="porcelain"], .bmr-recap[data-theme="porcelain"] { --bg: #FBFBF7; --surface: #FFFFFF; --raised: #EDF1F9; --text: #1E2A4A; --muted: #5A6683; --accent: #2A4E9C; --border: #BFCBE4; --shadow: rgba(30, 42, 74, .16); }
-.bmr-win[data-theme="studio"], .bmr-recap[data-theme="studio"] { --bg: #F3F5F8; --surface: #FFFFFF; --raised: #E9EDF3; --text: #1E2430; --muted: #5F6776; --accent: #46627F; --border: #DDE2EA; --shadow: rgba(30, 36, 48, .16); }
 
 .bmr-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .bmr-menu-icon { display: inline-flex; align-items: center; }
@@ -119,7 +116,12 @@ textarea.bmr-input { resize: vertical; font-family: ui-monospace, SFMono-Regular
 .bmr-recap .bmr-card { border: none; box-shadow: none; }
 
 @media (max-width: 640px) {
-    .bmr-overlay { padding: 0; align-items: stretch; }
+    /* 휴대폰: SillyTavern 모바일 레이아웃(body position:fixed·touch-action:none)과 브라우저 주소창에 영향받지 않게
+       실제 보이는 영역(visualViewport)에 맞춥니다. */
+    .bmr-overlay { padding: 0; align-items: stretch; inset: auto; top: var(--bmr-vt, 0px); left: var(--bmr-vl, 0px); width: var(--bmr-vw, 100vw); height: var(--bmr-vh, 100dvh); }
+    .bmr-win, .bmr-body { touch-action: pan-y; }
+    .bmr-body { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+    .bmr-input { font-size: 16px; }
     .bmr-win { width: 100%; max-height: none; height: 100%; border-radius: 0; border: none; }
     .bmr-tabs { padding: 0 4px; gap: 0; }
     .bmr-tab { flex: 1; flex-direction: column; justify-content: center; gap: 2px; padding: 8px 2px; font-size: 11px; min-width: 0; }

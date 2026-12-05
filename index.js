@@ -7,7 +7,7 @@ import { hidePlan, storyPlan, clearPrompts, headerLang, KEYS, HEADER } from './s
 import { readYeokrin } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
 import { profileName, testProfile, askScribe } from './src/scribe.js';
-import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal } from './src/reading.js';
+import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal, untranslated } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
 import { rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, substitutionText, emptyNames, findByForm } from './src/names.js';
 import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
@@ -67,13 +67,13 @@ const recorder = new Recorder({
     onChange: () => { if (ui.isOpen) ui.render(); }, notify,
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
     getRoster: () => ({
-        roster: state.diary ? [personaRoster(), rosterText(names())].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose,
+        roster: state.diary ? [personaRoster(), rosterText(names())].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
         userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(built()) : '',
         askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlot()) : '',
     }),
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
-        const n = addProposals(diary.names, proposed, entry.id);
+        const n = addProposals(diary.names, proposed, entry.id, state.settings.names.kinds);
         const items = recordChanges(entry, resolveName);
         if (n) items.push({ type: 'names', ref: entry.id, text: `${n}개` });
         logChange(diary, 'record', `#${entry.from.i}–#${entry.to.i} ${entry.title || ''}`, items);
@@ -761,7 +761,7 @@ async function translateMissing(texts, { retry = false } = {}) {
 const tr = t => (t ? koOf(state.diary, t) ?? t : t);
 
 Object.assign(app, {
-    ko: t => (state.diary ? koOf(state.diary, t) : null),
+    ko: t => { if (!state.diary) return null; const k = koOf(state.diary, t); return k !== null && untranslated(k) ? null : k; },
     translating: () => !!trJob,
     translateMissing,
     /** 화면에 보이는 모든 영어 글(기록·장면·인연) */
