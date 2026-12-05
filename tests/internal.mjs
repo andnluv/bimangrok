@@ -451,7 +451,7 @@ console.log('[v0.2 통합 — 원문 입력·이름 제안·상태창 주입]');
     ok(env.toasts.some(([t, m]) => t === 'warning' && m.includes('시간 역행')), '이상 값 알림');
     await env.gen();
     const sv = env.prompts.bimangrok_status;
-    ok(sv?.v?.includes('Correction: "시간"') && sv.d === 1 && sv.v.startsWith('[참고용 기록입니다'), '정정 블록 주입(깊이 1, 머리말)', JSON.stringify(sv));
+    ok(sv?.v?.includes('Correction: "시간"') && sv.d === 6 && sv.v.startsWith('[참고용 기록입니다'), '정정 블록 주입(깊이 6, 머리말)', JSON.stringify(sv));
     await env.gen('swipe');
     ok(!env.prompts.bimangrok_status?.v, '리롤할 때는 리롤 중인 응답을 빼고 봄');
     // 규칙이 바뀌어도 기록은 낡지 않음
@@ -553,7 +553,7 @@ console.log('[v0.3 인연록 — 통합]');
     ok(!v.includes('Secret') && v.includes('Promise'), '인지 범위: Mira가 없으면 비밀 뺌');
     ok(!v.includes('## 수현'), '유저 자신은 인연록 상대가 아님');
     const sv = env.prompts.bimangrok_scene;
-    ok(sv?.v?.includes('Now (Kai): shirt soaked') && sv.d === 2, '③ 장면 상태 주입(깊이 2)');
+    ok(sv?.v?.includes('Now (Kai): shirt soaked') && sv.d === 6, '③ 장면 상태 주입(깊이 6)');
     // 같은 판이면 같은 문자열
     await env.gen();
     ok(env.prompts.bimangrok_story.v === v, '판이 같으면 ② 문자열 그대로(캐시)');
@@ -793,7 +793,7 @@ console.log('[v0.5 통합 — 막·권·약속·검색 주입]');
     ok(/### Volume 1 · /.test(inj) && /### Act \d+ · /.test(inj) && inj.includes('Volumes and acts condense'), '① 권·막 요약으로 접힘', inj.slice(0, 600));
     ok(inj.includes('<open_threads>') && inj.includes('The old scar') && !inj.includes('Meet at dawn') && inj.includes('<divergences_from_canon>'), '① 덩어리 끝에 약속·복선·달라진 점', inj.slice(-700));
     const rc = env.prompts.bimangrok_recall;
-    ok(rc?.v?.includes('<recalled_records>') && rc.d === 4 && rc.v.includes('dragon'), '찾은 기록 주입(깊이 4)', rc?.v);
+    ok(rc?.v?.includes('<recalled_records>') && rc.d === 6 && rc.v.includes('dragon'), '찾은 기록 주입(깊이 6)', rc?.v);
     const q1 = env.voy.filter(x => x.input_type === 'query').length;
     ok(q1 === 1, '쿼리 한 번');
     const pv = await app.preview();
@@ -1055,6 +1055,14 @@ console.log('[v0.6.4 — 이름 종류·번역 재시도·머리말·설정]');
     const S = await import(R + '/src/settings.js');
     const norm = S.normalizeSettings || S.normalize;
     if (norm) { const x = norm({ ui: { theme: 'nocturne' }, names: { kinds: ['bogus'] } }); ok(x.ui.theme === 'paper' && x.names.kinds.join() === 'person', '테마 하나·이름 종류 기본값'); }
+    if (norm) {
+        const old = norm({ inject: { sceneDepth: 2 }, status: { depth: 1 }, search: { depth: 4 } });
+        ok(old.inject.sceneDepth === 6 && old.status.depth === 6 && old.search.depth === 6, '예전 기본 깊이는 6으로 이동');
+        const mine = norm({ inject: { sceneDepth: 3 }, status: { depth: 9 } });
+        ok(mine.inject.sceneDepth === 3 && mine.status.depth === 9, '직접 바꾼 깊이는 유지');
+        const again = norm(old);
+        ok(again.inject.sceneDepth === 6, '이동 후 다시 읽어도 유지');
+    }
     const Sc = await import(R + '/src/scribe.js');
     const u = Sc.buildUserPrompt({ lines: ['a'], from: 0, to: 1, askNames: ['person'] });
     ok(/only kind person/.test(u), '서기에게 인물만 요청');

@@ -21,7 +21,7 @@ export const DEFAULTS = Object.freeze({
     status: {
         enabled: true,          // C. 상태창 연속성
         inject: 'anomaly',      // anomaly: 이상 값이 있을 때만 | always: 항상 확정값 | off
-        depth: 1,
+        depth: 6,
         policy: { time: 'correct', missing: 'correct', jump: 'note' }, // correct: 정정 지시 | note: 직전값 참고 | off
         jumpRatio: 0.5,         // 직전값(또는 최대치) 대비 이 비율보다 크게 바뀌면 급변
         rules: {},              // { 카드키: 규칙 }
@@ -44,7 +44,8 @@ export const DEFAULTS = Object.freeze({
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
         storyBudget: 6000,      // ① 최대 토큰
         scene: true,            // ③ 마지막 장면 상태 + 이 장면 동안의 일시 상태(장면이 바뀌면 만료)
-        sceneDepth: 2,
+        sceneDepth: 6,           // 매 턴 바뀌는 블록(상태·장면·찾은 기록)은 마지막 몇 턴 위에 모아 둠. 원문 몇 턴이 블록과 프리셋 출력 지침 사이에 남아 문체를 잡게 함
+        depthLayout: 2,
         headerLang: 'auto',     // auto | ko | ja | zh | en
     },
     read: {
@@ -75,7 +76,7 @@ export const DEFAULTS = Object.freeze({
         dims: 512,
         topK: 3,
         minScore: 0.35,
-        depth: 4,               // 찾은 기록을 넣는 깊이(매 턴 바뀌는 블록이라 ① 덩어리와 따로, 낮은 깊이). 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만 찾음
+        depth: 6,               // 찾은 기록을 넣는 깊이(매 턴 바뀌는 블록이라 ① 덩어리와 따로, 낮은 깊이). 숨긴 구간 중 ①에 장 그대로 들어가지 않은 기록에서만 찾음
     },
     handoff: { budget: 8000 },  // 새 채팅 인계 — 지난 줄거리 최대 토큰
     carry: {},                  // { 카드키: 인계 묶음 } — 보내는 채팅에서 만들고 같은 카드의 새 채팅에서 받음
@@ -90,6 +91,13 @@ export function normalize(raw) {
     const d = clone(DEFAULTS), r = raw && typeof raw === 'object' ? raw : {};
     const L = { ...d.scribe, ...(r.scribe || r.librarian || {}) }, R = { ...d.record, ...(r.record || {}) }, I = { ...d.inject, ...(r.inject || {}) };
     const keepRaw = r.keep?.tokens;
+    // v0.6.4: 예전 기본 깊이(상태 1 · 장면 2 · 찾은 기록 4)를 그대로 쓰던 설정은 새 기본(6)으로 옮깁니다. 직접 바꾼 값은 둡니다.
+    if (r.inject?.depthLayout !== 2) {
+        const mv = (v, old) => (v === undefined || Number(v) === old ? 6 : v);
+        I.sceneDepth = mv(r.inject?.sceneDepth, 2);
+        if (r.status && typeof r.status === 'object') r.status = { ...r.status, depth: mv(r.status.depth, 1) };
+        if (r.search && typeof r.search === 'object') r.search = { ...r.search, depth: mv(r.search.depth, 4) };
+    }
     return {
         enabled: r.enabled !== false,
         scribe: {
@@ -111,7 +119,7 @@ export function normalize(raw) {
         keep: { paused: r.keep?.paused === true, slackTokens: r.keep?.slackTokens == null || r.keep?.slackTokens === '' || !Number.isFinite(Number(r.keep?.slackTokens)) ? null : num(r.keep.slackTokens, 0, 500000, null), tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {
             story: I.story !== false, storyBudget: num(I.storyBudget, 500, 100000, 6000),
-            scene: I.scene !== false, sceneDepth: num(I.sceneDepth, 0, 50, 2),
+            scene: I.scene !== false, sceneDepth: num(I.sceneDepth, 0, 50, 6), depthLayout: 2,
             headerLang: ['auto', 'ko', 'ja', 'zh', 'en'].includes(I.headerLang) ? I.headerLang : 'auto',
         },
         read: {
@@ -131,7 +139,7 @@ export function normalize(raw) {
             model: typeof r.search?.model === 'string' && r.search.model.trim() ? r.search.model.trim() : 'voyage-3.5-lite',
             dims: [256, 512, 1024, 2048].includes(Number(r.search?.dims)) ? Number(r.search.dims) : 512,
             topK: num(r.search?.topK, 1, 10, 3), minScore: Math.min(0.95, Math.max(0, Number.isFinite(Number(r.search?.minScore)) ? Number(r.search.minScore) : 0.35)),
-            depth: num(r.search?.depth, 0, 50, 4),
+            depth: num(r.search?.depth, 0, 50, 6),
         },
         handoff: { budget: num(r.handoff?.budget, 1000, 60000, 8000) },
         carry: r.carry && typeof r.carry === 'object' ? Object.fromEntries(Object.entries(r.carry).filter(([, v]) => v && typeof v === 'object' && v.v === 1)) : {},
