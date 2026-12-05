@@ -920,6 +920,7 @@ export class DiaryWindow {
                     '밀린 양이 이 장 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 서기 호출이 몰리지 않게).'),
                 check(s.record.useOriginalInput, '다락방 입력 번역을 썼으면 번역 전 원문으로 유저 글 기록', v => { s.record.useOriginalInput = v; }),
                 check(s.names.propose, '서기가 새 이름·표기를 제안 (이름 탭에서 승인)', v => { s.names.propose = v; }),
+                check(s.names.provisional, '같은 사람이라는 제안은 승인 전에도 인연록에서 합치기 (예: 조운 = 趙雲)', v => { s.names.provisional = v; }),
                 s.names.propose ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '제안받을 종류'),
                     ...[['person', '인물'], ['place', '장소'], ['group', '세력·집단'], ['term', '용어']].map(([k, l]) => check(s.names.kinds.includes(k), l, v => {
                         const set = new Set(s.names.kinds); v ? set.add(k) : set.delete(k); s.names.kinds = set.size ? [...set] : ['person'];

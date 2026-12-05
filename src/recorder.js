@@ -216,7 +216,7 @@ export class Recorder {
                     continue;
                 }
                 const prev = this.previousEntry(diary, batch.from);
-                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to, ...(this.getRoster?.() || {}) }, signal);
+                const { record, profileId } = await writeRecord(this.getCtx(), this.getSettings(), { previous: prev, lines: batch.lines, from: batch.from, to: batch.to, ...(this.getRoster?.(batch) || {}) }, signal);
                 // 기다리는 사이 채팅이 바뀌었거나 [중지]를 눌렀으면 버립니다(지금 연결은 호출 자체를 끊지 못하므로 결과를 버림).
                 if (this.getCtx().getCurrentChatId?.() !== chatId || signal.aborted) break;
                 const { names, ...rest } = record;

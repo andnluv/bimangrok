@@ -3,10 +3,71 @@
 // 그래서 기록을 지우거나 다시 쓰면 인연록도 저절로 따라 바뀝니다.
 // 사용자가 손댄 것(못박기·숨긴 항목·고친 글·인지 범위)은 diary.bonds에 따로 두고 위에 덮습니다.
 
+import { nameKey, stripNotes, titleBase } from './namekey.js';
+
 export const FACT_KINDS = ['first', 'promise', 'gift', 'date', 'like', 'secret', 'fact'];
 export const FACT_LABEL = { first: '처음', promise: '약속·조건', gift: '선물', date: '기념일', like: '취향', secret: '비밀', fact: '사실' };
 const uid = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+// 이름 비교는 괄호 메모·번체/간체 차이를 무시합니다(namekey.js).
+const norm = nameKey;
+export const bondKey = nameKey;
+
+/**
+ * 이름 → 인연록 대표 이름. 명부(resolve)로 맞춘 뒤 괄호 메모를 떼고,
+ * 호칭이 붙어 있으면 이미 아는 이름으로 합칩니다(조운 장군 → 조운).
+ * @param {(n:string)=>string} resolve
+ * @param {string[]} raw 기록에 나온 이름 전부(어느 이름이 '아는 이름'인지 정함)
+ */
+export function makeCanon(resolve, raw, userName = '') {
+    const show = new Map();
+    const add = n => {
+        const r = stripNotes(resolve(n));
+        if (!r) return;
+        if (!show.has(norm(r))) show.set(norm(r), r);
+        // 원래 표기도 같은 대표 이름을 가리키게(명부로 합쳐진 한글 표기에 호칭이 붙어도 찾도록)
+        const raw = norm(n);
+        if (raw && !show.has(raw)) show.set(raw, show.get(norm(r)));
+    };
+    if (userName) add(userName);
+    for (const n of raw) if (n) add(n);
+    const known = k => show.has(k);
+    const cache = new Map();
+    return n => {
+        const s = String(n ?? '').trim();
+        if (!s) return '';
+        if (cache.has(s)) return cache.get(s);
+        let r = stripNotes(resolve(s));
+        let base = titleBase(r, known);
+        if (!base) { const r2 = stripNotes(resolve(stripNotes(s))); if (norm(r2) !== norm(r)) { r = r2; base = titleBase(r, known); } }
+        const out = base ? show.get(base) : (show.get(norm(r)) || r);
+        cache.set(s, out);
+        return out;
+    };
+}
+
+/** 기록·밑바탕에 나온 이름 전부 */
+function rawNames(entries, base, baseTies) {
+    const out = [];
+    for (const b of base) out.push(b.name);
+    for (const t of baseTies) out.push(t.from, t.to);
+    for (const e of entries) {
+        for (const b of e.bonds || []) { out.push(b.with); for (const f of b.facts || []) out.push(...(f.knownBy || [])); }
+        for (const t of e.ties || []) out.push(t.from, t.to);
+        out.push(...(e.state?.present || []));
+    }
+    return out.filter(Boolean);
+}
+
+/** 예전 판(norm이 달랐을 때) 열쇠로 저장된 못박기·숨긴 관계선을 지금 열쇠로 다시 묶습니다. */
+function rekey(obj, keyFn) {
+    const m = new Map();
+    for (const [k, v] of Object.entries(obj || {})) {
+        const nk = keyFn(k);
+        if (Array.isArray(v)) m.set(nk, [...(m.get(nk) || []), ...v]);
+        else m.set(nk, { ...(m.get(nk) || {}), ...v });
+    }
+    return m;
+}
 const str = (v, n = 300) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n = 12) => (Array.isArray(v) ? v.map(x => str(x, 60)).filter(Boolean).slice(0, n) : []);
 
@@ -39,10 +100,14 @@ export function parseBondParts(obj) {
  * @param {(name:string)=>string} [p.resolve] 이름 → 대표 표기(명부)
  * @param {string} [p.userName]
  * @param {number} [p.sceneKeep] 관계별 최근 장면 이력 개수
+ * @param {string[]} [p.knownNames] 명부·페르소나의 모든 표기(호칭을 뗄 때 '아는 이름'으로 씀)
  */
-export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, userName = '', sceneKeep = 3, base = [], baseTies = [] }) {
+export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, userName = '', sceneKeep = 3, base = [], baseTies = [], knownNames = [] }) {
     const map = new Map(), ties = new Map();
-    const isUser = n => !!userName && norm(n) === norm(resolve(userName));
+    const canon = makeCanon(resolve, [...knownNames, ...rawNames(entries, base, baseTies)], userName);
+    resolve = canon;
+    const userKey = userName ? norm(canon(userName)) : '';
+    const isUser = n => !!userKey && norm(n) === userKey;
     const get = name => {
         let b = map.get(norm(name));
         if (!b) { b = { name, stage: '', stageHistory: [], callsUser: '', userCalls: '', addressHistory: [], items: [], scenes: [], lines: [], last: -1 }; map.set(norm(name), b); }
@@ -106,15 +171,18 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
         });
         b.scenes = b.scenes.slice(-Math.max(0, sceneKeep));
         b.lines = b.lines.slice(-3);
-        b.pins = overlay.pins?.[norm(b.name)] || [];
     }
+    // 못박기: 열쇠를 지금 기준으로 다시 묶고(호칭·번체 차이 합침) 상대에 붙입니다.
+    const pinMap = rekey(overlay.pins, k => norm(canon(k)));
+    for (const b of map.values()) b.pins = pinMap.get(norm(b.name)) || [];
     // 기록에는 없지만 못박기만 있는 상대
-    for (const [k, pins] of Object.entries(overlay.pins || {})) {
+    for (const [k, pins] of pinMap) {
         if (!pins?.length || map.has(k)) continue;
-        const b = get(pins[0].name || k); b.pins = pins;
+        const b = get(canon(pins[0].name) || k); b.pins = [...(b.pins || []), ...pins];
     }
-    const tieList = [...ties.values()].filter(t => !overlay.ties?.[`${norm(t.from)}>${norm(t.to)}`]?.hidden);
-    return { bonds: [...map.values()].sort((a, b) => b.last - a.last), ties: tieList };
+    const hiddenTies = rekey(overlay.ties, k => k.split('>').map(x => norm(canon(x))).join('>'));
+    const tieList = [...ties.values()].filter(t => !hiddenTies.get(`${norm(t.from)}>${norm(t.to)}`)?.hidden);
+    return { bonds: [...map.values()].sort((a, b) => b.last - a.last), ties: tieList, canon, userKey };
 }
 
 // ---------- 못박기 ----------
@@ -176,17 +244,29 @@ export function presentNames(sc, resolve, userName, fallback = []) {
     return p.length ? p : fallback.map(resolve).filter(n => n && !isUser(n));
 }
 
-/** 인지 범위: 아는 사람이 정해진 항목은 장면에 있는 상대 중 누군가 알 때만. 일부만 알면 표시. */
-export function visibleTo(item, present) {
+/**
+ * 인지 범위: 아는 사람이 정해진 항목은 장면에 있는 상대 중 누군가 알 때만. 일부만 알면 표시.
+ * 유저 캐릭터가 아는 사람에 들어 있으면 늘 보이되, 다른 인물은 모른다고 표시합니다
+ * (유저만 아는 비밀이 아예 사라지지 않게, 그렇다고 상대가 아는 것처럼 새지도 않게).
+ */
+export function visibleTo(item, present, userKey = '') {
     if (!item.knownBy?.length) return { show: true, note: '' };
     const kb = new Set(item.knownBy.map(norm));
     const knowers = present.filter(p => kb.has(norm(p)));
+    const who = item.knownBy.join(', ');
+    if (userKey && kb.has(userKey)) {
+        const others = present.filter(p => !kb.has(norm(p)));
+        return { show: true, note: others.length ? ` (known only to: ${who}; ${others.join(', ')} do${others.length > 1 ? '' : 'es'} NOT know this)` : ` (known only to: ${who})` };
+    }
     if (!knowers.length) return { show: false, note: '' };
-    return { show: true, note: ` (known only to: ${item.knownBy.join(', ')})` };
+    return { show: true, note: ` (known only to: ${who})` };
 }
 
 export function bondsText({ built, present, userName, settings }) {
     const B = settings.bonds;
+    // 장면 인물 이름도 인연록과 같은 기준(명부·괄호·호칭)으로 맞춥니다.
+    if (built.canon) present = [...new Set(present.map(built.canon).filter(Boolean))];
+    const userKey = built.userKey ?? (userName ? norm(userName) : '');
     const want = new Set(present.map(norm));
     const parts = [];
     for (const b of built.bonds) {
@@ -199,7 +279,7 @@ export function bondsText({ built, present, userName, settings }) {
         const items = [];
         for (const it of b.items.slice().reverse()) {
             if (items.length >= B.itemsPerBond) break;
-            const v = B.filterKnowledge ? visibleTo(it, present) : { show: true, note: it.knownBy?.length ? ` (known only to: ${it.knownBy.join(', ')})` : '' };
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey) : { show: true, note: it.knownBy?.length ? ` (known only to: ${it.knownBy.join(', ')})` : '' };
             if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
         }
         if (items.length) rows.push(...items);
