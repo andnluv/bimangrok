@@ -55,7 +55,9 @@ export class DiaryWindow {
         if (menu && !document.getElementById(MENU_ID)) {
             const item = h('div', { id: MENU_ID, class: 'list-group-item flex-container flexGap5 interactable', tabindex: '0' },
                 h('div', { class: 'extensionsMenuExtensionButton bmr-menu-icon' }, icon('book', 16)), h('span', {}, '비망록'));
-            item.addEventListener('click', () => { this.safeOpen(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
+            let touched = 0;
+            item.addEventListener('pointerup', e => { if (e.pointerType === 'mouse') return; touched = Date.now(); this.safeOpen(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
+            item.addEventListener('click', () => { if (Date.now() - touched < 800) return; this.safeOpen(); try { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); } catch { /* 무시 */ } });
             item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); } });
             menu.append(h('div', { class: 'extension_container interactable', id: `${MENU_ID}_box` }, item));
         }
@@ -96,7 +98,22 @@ export class DiaryWindow {
         if (tab) this.tab = tab;
         if (this.root && !this.root.isConnected) { document.removeEventListener('keydown', this.onKey, true); this.root = null; }
         if (this.root) { this.render(); return; }
-        this.root = h('div', { class: 'bmr-overlay', onclick: e => { if (e.target === this.root) this.close(); } });
+        // 바깥 클릭 닫기는 누름과 뗌이 모두 바깥일 때만(입력칸에서 드래그하다 바깥에서 떼면 닫히던 문제),
+        // 열린 직후의 터치 잔상 클릭도 무시합니다.
+        this.openedAt = Date.now(); this.downOnBackdrop = false;
+        this.root = h('div', { class: 'bmr-overlay', onclick: e => { if (e.target === this.root && this.downOnBackdrop && Date.now() - this.openedAt > 500) this.close(); this.downOnBackdrop = false; } });
+        this.root.addEventListener('pointerdown', e => { this.downOnBackdrop = e.target === this.root; });
+        this.syncViewport = () => {
+            const v = globalThis.visualViewport, r = this.root; if (!r) return;
+            r.style.setProperty('--bmr-vw', `${Math.round(v?.width || innerWidth)}px`);
+            r.style.setProperty('--bmr-vh', `${Math.round(v?.height || innerHeight)}px`);
+            r.style.setProperty('--bmr-vl', `${Math.round(v?.offsetLeft || 0)}px`);
+            r.style.setProperty('--bmr-vt', `${Math.round(v?.offsetTop || 0)}px`);
+        };
+        this.syncViewport();
+        addEventListener('resize', this.syncViewport, { passive: true });
+        globalThis.visualViewport?.addEventListener('resize', this.syncViewport, { passive: true });
+        globalThis.visualViewport?.addEventListener('scroll', this.syncViewport, { passive: true });
         this.onKey = e => { if (e.key === 'Escape' && this.root) { e.stopPropagation(); this.close(); } };
         document.addEventListener('keydown', this.onKey, true);
         document.body.append(this.root);
@@ -106,6 +123,11 @@ export class DiaryWindow {
 
     close() {
         document.removeEventListener('keydown', this.onKey, true);
+        if (this.syncViewport) {
+            removeEventListener('resize', this.syncViewport);
+            globalThis.visualViewport?.removeEventListener('resize', this.syncViewport);
+            globalThis.visualViewport?.removeEventListener('scroll', this.syncViewport);
+        }
         this.root?.remove(); this.root = null; this.editing = null;
     }
 
@@ -659,18 +681,41 @@ export class DiaryWindow {
         return card;
     }
 
+    /** 상황별 권장 토큰. [적용]은 이 값들을 설정에 넣기만 하고, 나머지 설정은 그대로 둡니다. */
+    tokenGuide(save) {
+        const s = this.app.settings();
+        const presets = [
+            ['1:1 봇', '캐릭터 하나, 월드인포가 적은 채팅', { keep: 40000, batch: 6000, story: 6000, bonds: 2000, max: 1500 }],
+            ['다인 봇 · 월드인포 많음', '등장인물이 여럿이고 로어북이 컨텍스트를 많이 쓰는 채팅', { keep: 30000, batch: 8000, story: 8000, bonds: 4000, max: 2000 }],
+            ['장기 채팅', '메시지가 수백~수천 개 쌓인 채팅(막·권 요약 켜기 권장)', { keep: 30000, batch: 8000, story: 10000, bonds: 3000, max: 2000 }],
+        ];
+        const cur = { keep: s.keep.tokens, batch: s.record.batchTokens, story: s.inject.storyBudget, bonds: s.bonds.budget, max: s.scribe.maxTokens };
+        const fmtv = v => (v ? Number(v).toLocaleString() : '—');
+        const row = (name, desc, v) => h('div', { class: 'bmr-item' },
+            h('div', { class: 'bmr-entry-head' }, h('strong', {}, name),
+                btn('적용', () => {
+                    s.keep.tokens = v.keep; s.record.batchTokens = v.batch; s.inject.storyBudget = v.story; s.bonds.budget = v.bonds; s.scribe.maxTokens = v.max;
+                    save(); this.render(); globalThis.toastr?.success?.(`${name} 권장값을 넣었습니다.`, '비망록');
+                }, { ic: 'check' })),
+            h('p', { class: 'bmr-note' }, `${desc} — 원문 유지 ${fmtv(v.keep)} · 한 장 ${fmtv(v.batch)} · ① ${fmtv(v.story)} · ② ${fmtv(v.bonds)} · 서기 응답 ${fmtv(v.max)}`));
+        return h('section', { class: 'bmr-card' }, h('h3', {}, '권장 토큰'),
+            h('p', { class: 'bmr-note' }, `지금: 원문 유지 ${fmtv(cur.keep)} · 한 장 ${fmtv(cur.batch)} · ① ${fmtv(cur.story)} · ② ${fmtv(cur.bonds)} · 서기 응답 ${fmtv(cur.max)}`),
+            ...presets.map(([n, d, v]) => row(n, d, v)),
+            h('p', { class: 'bmr-note' }, '전체 컨텍스트가 64k 이하라면 원문 유지를 2만 안팎으로 줄이세요. 원문 유지·①·②를 바꾸면 그 요청 한 번은 캐시가 새로 잡힙니다.'));
+    }
+
     importCard() {
         const card = h('section', { class: 'bmr-card' }, h('h3', {}, '가져오기 (Memoria · 코끼리)'));
         const p = this.importing;
         if (!p) {
-            const input = h('input', { type: 'file', accept: '.json,application/json', class: 'bmr-input' });
+            const input = h('input', { type: 'file', accept: '.json,application/json,text/plain', style: 'display:none' });
             input.addEventListener('change', async () => {
                 const f = input.files?.[0]; if (!f) return;
                 const res = this.app.importPlan(await f.text());
                 if (res.error) { globalThis.toastr?.error?.(res.error, '비망록'); return; }
                 this.importing = res; this.importOpts = { replace: false, names: true, threads: true, world: true, pins: true, persona: true }; this.render();
             });
-            card.append(input, h('p', { class: 'bmr-note' }, 'Memoria 내보내기(memoria-export JSON)나 코끼리 기억 JSON을 고르면, 들어갈 내용을 먼저 보여 줍니다. 저장은 [가져오기]를 눌렀을 때만 합니다.'));
+            card.append(input, h('div', { class: 'bmr-actions' }, btn('파일 고르기', () => { input.value = ''; input.click(); }, { ic: 'download' })), h('p', { class: 'bmr-note' }, 'Memoria 내보내기(memoria-export JSON)나 코끼리 기억 JSON을 고르면, 들어갈 내용을 먼저 보여 줍니다. 저장은 [가져오기]를 눌렀을 때만 합니다.'));
             return card;
         }
         const o = this.importOpts, st = p.stats, hasEntries = (this.app.diary()?.entries || []).length > 0;
@@ -847,9 +892,6 @@ export class DiaryWindow {
         const field = (label, control, note) => h('div', { class: 'bmr-field' }, h('div', { class: 'bmr-label' }, label), control, note ? h('p', { class: 'bmr-note' }, note) : null);
         const section = (title, ...kids) => h('section', { class: 'bmr-card' }, h('h3', {}, title), ...kids);
 
-        const theme = h('select', { class: 'bmr-input', onchange: e => { s.ui.theme = e.target.value; save(); this.render(); } },
-            ...[['paper', 'Paper · 페이퍼'], ['nocturne', 'Nocturne · 녹턴'], ['porcelain', 'Porcelain · 포슬린'], ['studio', 'Studio · 스튜디오']].map(([v, n]) => h('option', { value: v }, n)));
-        theme.value = s.ui.theme;
         const lang = h('select', { class: 'bmr-input', onchange: e => { s.inject.headerLang = e.target.value; save(); } },
             ...[['auto', '자동 (역린 언어 토글 → 유저 입력 언어)'], ['ko', '한국어'], ['ja', '日本語'], ['zh', '中文'], ['en', 'English']].map(([v, n]) => h('option', { value: v }, n)));
         lang.value = s.inject.headerLang;
@@ -859,8 +901,9 @@ export class DiaryWindow {
 
         return h('div', { class: 'bmr-stack' },
             section('기본',
-                check(s.enabled, '비망록 켜기', v => { s.enabled = v; this.app.onToggle(); }),
-                field('창 테마', theme)),
+                check(s.enabled, '비망록 켜기', v => { s.enabled = v; this.app.onToggle(); })),
+            this.tokenGuide(save),
+            this.importCard(),
             section('서기',
                 field('연결 프로필', profileSelect(s.scribe.profileId, v => { s.scribe.profileId = v; save(); }, '지금 쓰는 연결'),
                     '기록을 쓰는 모델입니다. 연결 프로필(Connection Manager)에 만들어 둔 것을 고르면 프리셋 프롬프트 없이 그 프로필만 따로 부릅니다.'),
@@ -877,6 +920,10 @@ export class DiaryWindow {
                     '밀린 양이 이 장 수보다 많으면 자동 기록을 멈추고 기록 탭에서 직접 시작하게 합니다(긴 기존 채팅에서 서기 호출이 몰리지 않게).'),
                 check(s.record.useOriginalInput, '다락방 입력 번역을 썼으면 번역 전 원문으로 유저 글 기록', v => { s.record.useOriginalInput = v; }),
                 check(s.names.propose, '서기가 새 이름·표기를 제안 (이름 탭에서 승인)', v => { s.names.propose = v; }),
+                s.names.propose ? h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '제안받을 종류'),
+                    ...[['person', '인물'], ['place', '장소'], ['group', '세력·집단'], ['term', '용어']].map(([k, l]) => check(s.names.kinds.includes(k), l, v => {
+                        const set = new Set(s.names.kinds); v ? set.add(k) : set.delete(k); s.names.kinds = set.size ? [...set] : ['person'];
+                    }))) : null,
                 check(s.record.stripCodeBlocks, '``` 코드 블록 빼고 기록 (상태창을 코드 블록에 넣는 카드용)', v => { s.record.stripCodeBlocks = v; }),
                 field('추가로 뺄 부분 (정규식, 한 줄에 하나)', rules,
                     ruleErrors.length ? `해석할 수 없는 줄: ${ruleErrors.join(' / ')}` : '선택지(<details>), 추론, HTML 태그, 이미지, <OOC: …>는 이미 뺍니다. 카드 상태창이 다른 모양이면 여기에 넣으세요.')),

@@ -31,12 +31,18 @@ export function recapEntries(entries, n = 3) {
 // diary.ko = { [영어 지문]: 한국어 } — 영어 글이 바뀌면 지문이 바뀌어 그 항목만 다시 번역합니다.
 export const koKey = t => `${hash(String(t))}:${String(t).length}`;
 export function koOf(diary, t) { return t ? diary?.ko?.[koKey(t)] ?? null : null; }
+/** 예전 번역 규칙으로 중국어·일본어가 그대로 남은 번역은 다시 번역합니다. */
+export function untranslated(ko) {
+    const s = String(ko || ''); const han = (s.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) || []).length;
+    return han >= 6 && han / Math.max(1, s.replace(/\s/g, '').length) > 0.2;
+}
 export function missingKo(diary, texts) {
     const seen = new Set(), out = [];
     for (const t of texts) {
         if (!t || !String(t).trim() || seen.has(t)) continue;
         seen.add(t);
-        if (koOf(diary, t) === null) out.push(String(t));
+        const k = koOf(diary, t);
+        if (k === null || untranslated(k)) out.push(String(t));
     }
     return out;
 }
@@ -60,10 +66,11 @@ export function chunks(texts, maxChars = 6000, maxN = 40) {
 }
 
 export const TRANSLATE_SYSTEM = {
-    ko: `You translate English story records of a roleplay into natural Korean for the user to read.
+    ko: `You translate story records of a roleplay into natural Korean for the user to read. Records may mix English with Chinese or Japanese.
 Rules:
 - Translate every item faithfully, including violence and sexual content, plainly and without softening, omitting or adding anything.
-- Names, nicknames, honorifics, terms of address and quoted lines that are already in Korean, Chinese or Japanese stay exactly as written.
+- Translate all English, Chinese and Japanese sentences and quoted lines into Korean. Nothing may stay in Chinese or Japanese except as noted below.
+- Write personal and place names in Korean: use the established Korean form when one exists, otherwise the Korean reading of the Chinese characters (e.g. 趙雲 → 조운) or a Korean transcription for Japanese and English names.
 - Use plain written Korean (해라체 past tense for records, 짧은 명사형 for short labels).
 Return only a JSON array of strings, the same length and order as the input array. No code fence.`,
     en: `You translate Korean text written by the user back into English for a roleplay story record.

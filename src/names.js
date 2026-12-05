@@ -31,9 +31,10 @@ export function rosterText(names, max = 80) {
  * 서기 제안을 대기열에 넣습니다. 이미 명부에 있거나 무시한 표기, 대기 중인 같은 표기는 건너뜁니다.
  * @returns {number} 새로 들어간 제안 수
  */
-export function addProposals(names, proposals, from) {
+export function addProposals(names, proposals, from, kinds = null) {
     let added = 0;
     for (const p of proposals || []) {
+        if (kinds && !kinds.includes(p?.kind || 'person')) continue;
         const name = String(p?.name || '').trim();
         if (!name || name.length > 60) continue;
         if (findByForm(names, name)) continue;

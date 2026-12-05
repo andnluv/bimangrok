@@ -85,7 +85,7 @@ export function buildUserPrompt({ previous, lines, from, to, roster = '', askNam
     const us = userName ? `[User character] ${userName}\n\n` : '';
     const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
     const pl = askPlot ? `[Story threads — current, context only]\n${plot || 'Open threads: (none)'}\n\n` : '';
-    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ' Include "names".' : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
+    return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ` Include "names"${Array.isArray(askNames) ? ` — only kind ${askNames.join(', ')}; skip every other kind` : ''}.` : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
 }
 
 async function callProfile(ctx, profileId, system, user, L, signal) {

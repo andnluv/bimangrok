@@ -1037,6 +1037,29 @@ console.log('[v0.6 통합 — 가져오기·변경 기록·되돌리기]');
     globalThis.document = realDoc;
 }
 
+console.log('[v0.6.4 — 이름 종류·번역 재시도·머리말·설정]');
+{
+    const N = await import(R + '/src/names.js');
+    const names = N.emptyNames();
+    const n = N.addProposals(names, [{ name: '趙雲', kind: 'person' }, { name: '長坂', kind: 'place' }, { name: '蜀', kind: 'group' }], 'e1', ['person']);
+    ok(n === 1 && names.pending[0].name === '趙雲', '제안 종류 거르기: 인물만');
+    ok(N.addProposals(N.emptyNames(), [{ name: 'A', kind: 'place' }], 'e1') === 1, '종류 미지정이면 예전처럼 모두');
+    const Rd = await import(R + '/src/reading.js');
+    ok(Rd.untranslated('赵云在长坂坡单骑救主，杀出重围。') && !Rd.untranslated('조운이 장판파에서 홀로 아두를 구했다.') && !Rd.untranslated('조운(趙雲)이 왔다.'), '중국어가 남은 번역 감지');
+    const d = { ko: { 'Zhao Yun rode.': '赵云骑马冲出重围，救了阿斗。' } };
+    ok(Rd.missingKo(d, ['Zhao Yun rode.']).length === 1, '중국어로 남은 번역은 다시 번역 대상');
+    ok(/역|문체/.test(Rd.TRANSLATE_SYSTEM.ko) === false && /Chinese/.test(Rd.TRANSLATE_SYSTEM.ko), '번역 지시가 중국어도 옮김');
+    const { HEADER } = await import(R + '/src/inject.js');
+    ok(Object.values(HEADER).every(x => !/영어지만|英文|英語ですが/.test(x)), '머리말이 기록 언어를 영어로 단정하지 않음');
+    ok(/문체/.test(HEADER.ko), '머리말: 문체를 바꾸지 말라는 문구');
+    const S = await import(R + '/src/settings.js');
+    const norm = S.normalizeSettings || S.normalize;
+    if (norm) { const x = norm({ ui: { theme: 'nocturne' }, names: { kinds: ['bogus'] } }); ok(x.ui.theme === 'paper' && x.names.kinds.join() === 'person', '테마 하나·이름 종류 기본값'); }
+    const Sc = await import(R + '/src/scribe.js');
+    const u = Sc.buildUserPrompt({ lines: ['a'], from: 0, to: 1, askNames: ['person'] });
+    ok(/only kind person/.test(u), '서기에게 인물만 요청');
+}
+
 console.log('[v0.6.1 점검 수정 — 순수 함수]');
 {
     const { planActs, makeAct, resolveLayers } = await import(R + '/src/layers.js');
