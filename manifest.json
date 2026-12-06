@@ -1,0 +1,12 @@
+{
+  "display_name": "비망록 · DIARY",
+  "loading_order": 60,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "andnluv",
+  "version": "0.6.11",
+  "auto_update": false,
+  "generate_interceptor": "bimangrokInterceptor"
+}

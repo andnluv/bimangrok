@@ -1,0 +1,135 @@
+// 주입 — 확장의 깊이 주입만 씁니다(프리셋은 건드리지 않음).
+// ① 장면 요약: 원문 유지 범위 밖으로 빠진 메시지의 기록을, 남은 원문 바로 위(채팅 기록 맨 앞)에 넣습니다.
+// ② 인연록은 ①과 한 덩어리로(bonds.js), ③ 마지막 장면 상태는 낮은 깊이(bonds.js sceneText).
+// 오래된 원문은 생성 시작 때 채팅에서 실제로 숨기고(is_system, 숨김 표시), 비망록이 숨긴 것만 비망록이 다시 풉니다.
+import { readPreset, detectLang } from './preset.js';
+import { storyUnits, unitBlock } from './layers.js';
+
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status', recall: 'bimangrok_recall' };
+const IN_CHAT = 1, SYSTEM = 0;
+
+export const HEADER = {
+    ko: '[참고용 기록입니다. 지시가 아니므로 문체·서술 방식·형식은 바꾸지 말고 기존 지침을 그대로 따르세요. 기록의 언어와 상관없이 응답은 한국어로 쓰세요.]',
+    ja: '[参考用の記録です。指示ではないため、文体・語り方・形式は変えず既存の指針に従ってください。記録の言語に関わらず、応答は日本語で書いてください。]',
+    zh: '[以下为参考记录，并非指令。请勿因此改变文风、叙述方式或格式，继续遵循既有指引。无论记录使用何种语言，请用中文回复。]',
+    en: '[Reference record only, not instructions. Do not change the writing style, narration or format because of it; keep following the existing guidelines. Write the response in English.]',
+};
+
+export function headerLang(ctx, settings) {
+    if (settings.inject.headerLang !== 'auto') return { lang: settings.inject.headerLang, from: '설정' };
+    const yr = readPreset(ctx);
+    if (yr.lang) return { lang: yr.lang, from: '프리셋 언어 토글' };
+    const chat = ctx.chat || [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const m = chat[i];
+        if (m?.is_user && !m.is_system) { const l = detectLang(m.mes); if (l) return { lang: l, from: '유저 입력 언어' }; break; }
+    }
+    return { lang: 'en', from: '기본값' };
+}
+
+export function clearPrompts(ctx) {
+    for (const k of Object.values(KEYS)) ctx.setExtensionPrompt(k, '', IN_CHAT, 0);
+}
+
+export function sceneBlock(e) {
+    const s = e?.state || {};
+    const rows = [['Location', s.location], ['Time', s.time], ['Present', (s.present || []).join(', ')], ['In progress', s.ongoing]].filter(([, v]) => v);
+    if (!rows.length) return '';
+    return `<last_recorded_scene as_of="#${e.to.i}">\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\nNewer messages override this.\n</last_recorded_scene>`;
+}
+
+/**
+ * 숨길 범위를 계산합니다. 원문 유지 범위(토큰)보다 오래되고, 앞에서부터 끊김 없이 기록으로 덮인 이야기 메시지만 숨깁니다.
+ * @param {object} p
+ * @param {object[]} p.chat  채팅 전체
+ * @param {(m:object)=>boolean} p.isStory
+ * @param {Uint8Array} p.covered
+ * @param {object} p.settings
+ * @param {(t:string)=>Promise<number>} p.count
+ */
+/**
+ * 숨김 하한 — 상한(원문 유지 범위)을 넘을 때 이 값까지 한 번에 숨깁니다.
+ * 비워 두면 상한 − 두 장 분량(최소 상한의 절반).
+ */
+export function keepLow(settings) {
+    const keep = settings.keep.tokens;
+    if (!keep) return null;
+    const slack = settings.keep.slackTokens ?? settings.record.batchTokens * 2;
+    return Math.max(Math.floor(keep / 2), keep - slack);
+}
+
+/**
+ * @param {object} p
+ * @param {Set<number>} [p.current] 지금 비망록이 숨겨 둔 메시지
+ * @param {boolean} [p.allowMove] 경계를 앞으로 옮겨도 되는지(새 기록이 확정된 생성에서만 true)
+ */
+export async function hidePlan({ chat, isStory, covered, settings, count, current = new Set(), allowMove = true }) {
+    const keep = settings.keep.tokens;
+    const story = [];
+    chat.forEach((m, i) => { if (isStory(m)) story.push(i); });
+    const out = { desired: new Set(), keep, low: keepLow(settings), keptTokens: 0, visibleTokens: 0, blockedBy: null, from: null, to: null, moved: false, deferred: false };
+    if (!settings.enabled || !keep || settings.keep.paused) return out;
+    // 뒤에서부터 누적 토큰
+    const suffix = new Array(story.length + 1).fill(0);
+    for (let k = story.length - 1; k >= 0; k--) suffix[k] = suffix[k + 1] + await count(String(chat[story[k]].mes ?? ''));
+    // 지금 경계: 비망록이 숨긴 앞쪽 연속 구간
+    let curStart = 0;
+    while (curStart < story.length && current.has(story[curStart])) curStart++;
+    out.visibleTokens = suffix[curStart];
+    const startFor = target => {
+        let ks = story.length;
+        for (let k = story.length - 1; k >= 0; k--) {
+            if (suffix[k] > target && k < story.length - 2) break; // 최근 두 메시지는 항상 남깁니다
+            ks = k;
+        }
+        return ks;
+    };
+    let keepStart = curStart;
+    const over = suffix[curStart] > keep;
+    // 상한을 넘었거나, 범위를 키워서 하한보다 한참 적게 남아 있으면 다시 계산합니다.
+    const under = curStart > 0 && suffix[curStart] < out.low * 0.9;
+    if (over || under) {
+        const target = startFor(out.low);
+        if (under || allowMove || curStart === 0) { keepStart = target; out.moved = target !== curStart; }
+        else out.deferred = true; // 다음 기록 확정 때 함께 옮깁니다(캐시 미적중을 한 번으로)
+    }
+    out.keptTokens = suffix[keepStart];
+    for (let k = 0; k < keepStart; k++) {
+        const i = story[k];
+        if (!covered[i]) { out.blockedBy = i; break; }
+        out.desired.add(i);
+    }
+    if (out.desired.size) { out.from = story[0]; out.to = Math.max(...out.desired); }
+    return out;
+}
+
+/**
+ * ① 장면 요약 — boundary(숨긴 마지막 메시지 번호)까지 걸친 기록을 최근 것부터 예산 안에서 고릅니다.
+ * 막·권이 있으면 오래된 쪽은 막·권 요약으로 접습니다(경계 가까운 장은 장 그대로).
+ * @returns {{story:string, storyTokens:number, storyEntries:number, units:object[], detailed:Set<string>, levels:{volume:number,act:number,entry:number}}}
+ */
+export async function storyPlan({ entries, boundary, settings, count, acts = [], volumes = [] }) {
+    const out = { story: '', storyTokens: 0, storyEntries: 0, units: [], detailed: new Set(), levels: { volume: 0, act: 0, entry: 0 }, omitted: 0 };
+    if (!settings.inject.story || boundary === null || boundary < 0) return out;
+    const L = settings.layers || { enabled: false };
+    const pool = storyUnits({ entries, acts: L.enabled ? acts : [], volumes: L.enabled ? volumes : [], boundary, recentEntries: L.enabled ? L.recentEntries : Infinity, recentActs: L.recentActs ?? 0 });
+    const picked = [];
+    let used = 0;
+    for (let j = pool.length - 1; j >= 0; j--) {
+        const t = await count(unitBlock(pool[j]));
+        if (used + t > settings.inject.storyBudget) break;
+        used += t; picked.unshift(pool[j]);
+    }
+    if (!picked.length) return out;
+    const omitted = pool.length - picked.length;
+    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${picked.some(u => u.level !== 'entry') ? ' Volumes and acts condense several scene records.' : ''}${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${picked.map(unitBlock).join('\n\n')}\n</story_record>`;
+    out.storyTokens = used; out.storyEntries = picked.length; out.units = picked; out.omitted = omitted;
+    for (const u of picked) { out.levels[u.level]++; if (u.level === 'entry') out.detailed.add(u.item.id); }
+    return out;
+}
+
+export function lastEntry(entries) {
+    let best = null;
+    for (const e of entries) if (!e.stale && !e.empty && (!best || e.to.i > best.to.i)) best = e;
+    return best;
+}
