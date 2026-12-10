@@ -27,7 +27,7 @@ export function canBreakAfter(e, next) {
  * 아직 막에 들지 않은 장을 막으로 나눕니다(계산만). 마지막 막은 뒤에 장이 하나 더 있어야 닫습니다(경계 확정).
  * @returns {Array<object[]>} 새로 만들 막마다 장 목록
  */
-export function planActs(entries, acts, { actMin = 3, actMax = 8 } = {}) {
+export function planActs(entries, acts, { actMin = 3, actMax = 8, frontier = Infinity } = {}) {
     const used = new Set((acts || []).filter(a => !a.stale).flatMap(a => a.entryIds));
     const list = entries.filter(live).sort((a, b) => a.from.i - b.from.i);
     const out = [];
@@ -43,6 +43,7 @@ export function planActs(entries, acts, { actMin = 3, actMax = 8 } = {}) {
     };
     for (let k = 0; k < list.length; k++) {
         if (used.has(list[k].id)) { closeGap(); continue; }
+        if (list[k].from.i >= frontier) break; // ①에서 장 그대로 들어갈 최근 회는 막에 넣지 않습니다(막이 통째로 못 접히는 것을 막음)
         if (k === list.length - 1) break; // 마지막 막은 뒤에 장이 하나 더 있어야 닫습니다(경계 확정)
         cur.push(list[k]);
         if (used.has(list[k + 1].id)) continue; // 다음이 막이면 빈틈으로 처리
@@ -129,6 +130,23 @@ export function makeAct(entries, rec, profile = '') {
 export function makeVolume(acts, rec, profile = '') {
     return { id: `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, actIds: acts.map(a => a.id), src: srcHash(acts),
         from: { i: acts[0].from.i }, to: { i: acts.at(-1).to.i }, ...rec, profile, at: Date.now() };
+}
+
+/**
+ * ①에서 장 그대로 들어가는 최근 회 중 가장 앞 회의 시작 번호. 막은 이보다 앞의 회로만 묶습니다.
+ * boundary가 없으면(숨긴 원문 없음) 전체 회 기준으로 셉니다. recentEntries가 0이면 제한 없음.
+ */
+export function detailFrontier(entries, boundary, recentEntries = 4) {
+    if (!recentEntries) return Infinity;
+    const pool = entries.filter(e => live(e) && (boundary === null || boundary === undefined || e.from.i <= boundary)).sort((a, b) => a.from.i - b.from.i);
+    if (pool.length < recentEntries) return pool[0]?.from.i ?? Infinity;
+    return pool.at(-recentEntries).from.i;
+}
+
+/** 최근 회(frontier 이후)와 겹쳐서 ①에서 접히지 못하는 막 */
+export function overlapActs(acts, entries, frontier) {
+    const byId = new Map(entries.map(e => [e.id, e]));
+    return (acts || []).filter(a => !a.stale && a.entryIds.some(id => (byId.get(id)?.from.i ?? -1) >= frontier));
 }
 
 // ---------- ① 장면 요약에 쓸 단위 ----------

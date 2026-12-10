@@ -63,7 +63,7 @@ export function keepLow(settings) {
  * @param {Set<number>} [p.current] 지금 비망록이 숨겨 둔 메시지
  * @param {boolean} [p.allowMove] 경계를 앞으로 옮겨도 되는지(새 기록이 확정된 생성에서만 true)
  */
-export async function hidePlan({ chat, isStory, covered, settings, count, current = new Set(), allowMove = true }) {
+export async function hidePlan({ chat, isStory, covered, settings, count, current = new Set(), allowMove = true, ends = null }) {
     const keep = settings.keep.tokens;
     const story = [];
     chat.forEach((m, i) => { if (isStory(m)) story.push(i); });
@@ -92,6 +92,11 @@ export async function hidePlan({ chat, isStory, covered, settings, count, curren
         const target = startFor(out.low);
         if (under || allowMove || curStart === 0) { keepStart = target; out.moved = target !== curStart; }
         else out.deferred = true; // 다음 기록 확정 때 함께 옮깁니다(캐시 미적중을 한 번으로)
+    }
+    // 숨김 끝을 기록(장) 끝에 맞춥니다. 장 중간에서 끊으면 그 장이 ①에 들어가 아직 보이는 원문과 겹칩니다.
+    if (ends && keepStart > 0 && (keepStart !== curStart || allowMove)) {
+        while (keepStart > 0 && !ends.has(story[keepStart - 1])) keepStart--;
+        out.moved = keepStart !== curStart;
     }
     out.keptTokens = suffix[keepStart];
     for (let k = 0; k < keepStart; k++) {

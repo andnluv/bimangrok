@@ -27,11 +27,11 @@ export function makeCarry({ chatId, card, story, built, plot, names, scene, item
         story: typeof story === 'string' ? story.trim().slice(-60000) : '', // 넘치면 오래된 앞쪽을 자름
         scene: scene ? { location: scene.location || '', time: scene.time || '', present: scene.present || [] } : null,
         bonds: (built?.bonds || []).map(b => ({
-            name: b.name, stage: b.stage || '', callsUser: b.callsUser || '', userCalls: b.userCalls || '',
+            name: b.name, stage: b.stage || '', callsUser: b.callsUser || '', userCalls: b.userCalls || '', selfRef: b.selfRef || '',
             items: (b.items || []).slice(-itemsPerBond).map(x => ({ kind: x.kind, text: x.text, knownBy: x.knownBy || [] })),
             pins: (b.pins || []).map(p => p.text), lines: (b.lines || []).map(l => l.text),
         })).filter(b => b.stage || b.items.length || b.pins.length || b.callsUser || b.userCalls),
-        ties: (built?.ties || []).map(t => ({ from: t.from, to: t.to, feeling: t.feeling, note: t.note || '' })),
+        ties: (built?.ties || []).map(t => ({ from: t.from, to: t.to, feeling: t.feeling, note: t.note || '', calls: t.calls || '' })),
         threads: (plot?.threads || []).filter(t => t.status === 'open').map(t => ({ kind: t.kind, text: t.text })),
         divergences: (plot?.divergences || []).map(d => d.text),
         world: (plot?.world || []).map(w => w.text),
@@ -88,7 +88,7 @@ export function recordChanges(entry, resolveName = x => x) {
         if (b.callsUser || b.userCalls) items.push({ type: 'address', ref: who, text: `${who}: ${[b.callsUser && `→유저 「${b.callsUser}」`, b.userCalls && `유저→ 「${b.userCalls}」`].filter(Boolean).join(' · ')}` });
         (b.facts || []).forEach((f, j) => items.push({ type: 'fact', ref: `${entry.id}:${k}:${j}`, text: `${who}: ${f.text}` }));
     });
-    for (const t of entry.ties || []) items.push({ type: 'tie', ref: `${t.from}>${t.to}`, text: `${t.from} → ${t.to}: ${t.feeling}` });
+    for (const t of entry.ties || []) items.push({ type: 'tie', ref: `${t.from}>${t.to}`, text: `${t.from} → ${t.to}: ${[t.feeling, t.calls && `「${t.calls}」`].filter(Boolean).join(' · ')}` });
     (entry.plot?.opened || []).forEach((t, j) => items.push({ type: 'thread', ref: `${entry.id}:t${j}`, text: t.text }));
     for (const rid of entry.plot?.resolved || []) items.push({ type: 'resolved', ref: rid, text: rid });
     (entry.plot?.diverged || []).forEach((d, j) => items.push({ type: 'divergence', ref: `${entry.id}:d${j}`, text: d }));

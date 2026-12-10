@@ -509,13 +509,13 @@ console.log('[v0.3 인연록 — 순수 함수]');
     const set = { bonds: { itemsPerBond: 12, filterKnowledge: true } };
     b = Bd.buildBonds({ entries: [e1, e2], resolve, userName: '연화' });
     let txt = Bd.bondsText({ built: b, present: ['瑞之', '程遠'], userName: '연화', settings: set });
-    ok(txt.includes('secret heir (known only to: 瑞之)') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
+    ok(txt.includes('secret heir (程遠, 연화 do NOT know this)') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
     ok(txt.includes('## Between them') && txt.includes('程遠 → 瑞之: jealous of'), '관계선은 둘 다 있을 때');
     ok(txt.includes('Recent intimate scenes'), '장면 이력 주입');
     const kOnly = Bd.buildBonds({ entries: [mk('k', 0, 1, pr2(JSON.stringify({ title: 'k', summary: 'k', bonds: [{ with: '程遠', facts: [{ kind: 'secret', text: 'Zhang knows of the plot', known_by: ['노숙'] }] }] })))], resolve });
     txt = Bd.bondsText({ built: kOnly, present: ['程遠'], userName: '연화', settings: set });
-    ok(!txt.includes('plot'), '아는 사람이 장면에 없으면 뺌');
-    ok(Bd.bondsText({ built: kOnly, present: ['程遠'], userName: '연화', settings: { bonds: { itemsPerBond: 12, filterKnowledge: false } } }).includes('plot (known only to: 노숙)'), '거르기 끄면 표시만');
+    ok(txt.includes('Zhang knows of the plot') && !txt.includes('NOT know'), '아는 사람에 당사자·유저가 없으면 곁에서 본 사람 목록으로 보고 둘은 안다고 봄', txt);
+    ok(Bd.bondsText({ built: kOnly, present: ['程遠'], userName: '연화', settings: { bonds: { itemsPerBond: 12, filterKnowledge: false } } }).includes('Zhang knows of the plot'), '거르기 끄면 표시 없이');
     // 못박기·손질
     const ov = Bd.emptyBonds();
     Bd.addPin(ov, '瑞之', '둘은 정혼한 사이');
@@ -562,8 +562,8 @@ console.log('[v0.3 인연록 — 통합]');
     ok(env.calls[1].user.includes('[Relationship ledger') && env.calls[1].user.includes('Kai — stage: friends'), '다음 기록에 지금 인연록 전달', env.calls[1].user.slice(0, 400));
     await env.gen();
     const v = env.prompts.bimangrok_story?.v || '';
-    ok(v.includes('<relationships with="하늘">') && v.includes('Stage: lovers') && v.includes('Kai calls 하늘 "루루"'), '② 인연록 주입(원문 유지 미설정이어도)', v.slice(0, 300));
-    ok(!v.includes('Secret') && v.includes('Promise'), '인지 범위: Mira가 없으면 비밀 뺌');
+    ok(v.includes('<relationships with="하늘">') && v.includes('Stage: lovers') && v.includes('Kai → 하늘: "루루"'), '② 인연록 주입(원문 유지 미설정이어도)', v.slice(0, 300));
+    ok(v.includes('Secret') && v.includes('Promise') && !v.includes('known only'), '인지 범위: 제3자만 적힌 항목은 당사자·유저가 아는 것으로');
     ok(!v.includes('## 하늘'), '유저 자신은 인연록 상대가 아님');
     const sv = env.prompts.bimangrok_scene;
     ok(!sv?.v, '③ 기록한 원문이 아직 보이면 장면 상태 넣지 않음', JSON.stringify(sv));
@@ -718,6 +718,15 @@ console.log('[v0.5 막·권 — 순수 함수]');
     ok(u3.every(x => x.item.from.i <= 45) && u3[0].level === 'act', '① 단위: 경계 넘는 권은 안 씀');
     ok(Ly.unitBlock(u2[0]).startsWith('### Volume 1 · #0–#59') && Ly.unitBlock(u2[1]).startsWith('### Act 3 ·'), '단위 블록 머리');
     ok(Ly.parseLayer('```json\n{"title":"X","summary":"y."}\n```')?.title === 'X' && Ly.parseLayer('{"title":"X"}') === null, '막 응답 읽기');
+    // 막은 ①에서 장 그대로 들어갈 최근 회 앞까지만 묶습니다(최근 회가 섞이면 막이 통째로 못 접힘)
+    const fr = Ly.detailFrontier(es, 99, 4);
+    ok(fr === es.at(-4).from.i && Ly.detailFrontier(es, 99, 0) === Infinity, '최근 회 경계 계산', String(fr));
+    const planF = Ly.planActs(es, [], { actMin: 3, actMax: 5, frontier: fr });
+    ok(planF.length && planF.flat().every(e => e.from.i < fr), '막 나누기: 최근 회는 막에 넣지 않음', JSON.stringify(planF.map(g => g.map(e => e.id))));
+    const actsF = planF.map(g => Ly.makeAct(g, { title: 'A', summary: 'a.', quotes: [] }));
+    const uF = Ly.storyUnits({ entries: es, acts: actsF, volumes: [], boundary: 99, recentEntries: 4, recentActs: 9 });
+    ok(uF.filter(x => x.level === 'entry').length === 4 && uF.filter(x => x.level === 'act').length === actsF.length, '① 단위: 최근 회만 장 그대로, 나머지는 막으로', uF.map(x => `${x.level}:${x.item.id}`).join());
+    ok(Ly.overlapActs(acts, es, fr).length >= 1 && Ly.overlapActs(actsF, es, fr).length === 0, '최근 회와 겹친 막 찾기');
     const Rd = await import(R + '/src/reading.js');
     const g = Ly.groupEpisodes(Rd.episodes(es), acts, vols);
     ok(g.map(x => x.kind).join() === 'volume,act,open' && g[0].children.length === 2 && g[2].eps.length === 1, '회차 묶기: 권>막>회 + 진행 중', g.map(x => x.kind).join());
@@ -858,6 +867,8 @@ console.log('[v0.5 통합 — 막·권·약속·검색 주입]');
     ok(env.toasts.slice(t0).filter(([t, m]) => t === 'error' && /CORS/.test(m)).length === 1, '검색 실패 알림 한 번', JSON.stringify(env.toasts.slice(t0)));
     ok(!env.prompts.bimangrok_recall?.v && env.prompts.bimangrok_story.v.includes('<story_record>'), '검색 실패해도 ①은 넣음');
     env.voyFail = false;
+    // 아래 권·막 확인은 최근 회 제한 없이(작은 시험 채팅이라 최근 회 경계가 막을 거의 다 덮음)
+    S.layers.recentEntries = 0; await app.buildLayers();
     // 브리핑
     const bko = await app.briefing('ko');
     ok(bko.includes('## 지난 줄거리(권·막)') && bko.includes('1권') && bko.includes('## 열린 약속·복선') && bko.includes('## 원작과 달라진 점'), '브리핑: 줄거리·약속·달라진 점', bko.slice(0, 400));
@@ -884,7 +895,7 @@ console.log('[v0.5 통합 — 막·권·약속·검색 주입]');
     }
     ok(!uiErr, '창 렌더 오류 없음', uiErr || '');
     ok(text.includes('1권') && text.includes('진행 중') && text.includes('열린 약속·복선') && text.includes('검색 (Voyage)') && text.includes('계층 요약 (막·권)'), '창에 막·권·약속·검색 표시');
-    globalThis.document = realDoc; S.ui.ko = false;
+    globalThis.document = realDoc; S.ui.ko = false; S.layers.recentEntries = 2;
 }
 
 console.log('[v0.5 기본값 — 검색 꺼짐]');
@@ -1234,7 +1245,7 @@ console.log('[v0.6.7 — 이름 갈라짐·관계 역전·비밀]');
     // 비밀: 유저만 아는 것은 보이되 상대는 모른다고 표시, 남만 아는 것은 계속 거름
     const sec = Bd.buildBonds({ entries: [mk('s', 0, 9, [{ with: 'Kai', facts: [{ kind: 'secret', text: 'User is the heir', knownBy: ['하늘'] }, { kind: 'secret', text: 'Kai is a spy', knownBy: ['Mira'] }, { kind: 'secret', text: 'Shared plan', knownBy: ['하늘', 'Mira'] }] }])], userName: '하늘' });
     const st = Bd.bondsText({ built: sec, present: ['Kai'], userName: '하늘', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } });
-    ok(st.includes('User is the heir (known only to: 하늘; Kai does NOT know this)') && !st.includes('Kai is a spy') && st.includes('Shared plan (known only to: 하늘, Mira; Kai does NOT know this)'), '유저가 아는 비밀은 상대 모름 표시', st);
+    ok(st.includes('User is the heir (Kai does NOT know this)') && st.includes('- [secret] Kai is a spy\n') && st.includes('Shared plan (Kai does NOT know this)'), '유저가 아는 비밀은 상대 모름 표시·제3자만 적힌 것은 둘이 안다고 봄', st);
     ok(Bd.bondsText({ built: sec, present: ['Kai (spy)'], userName: '하늘', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } }).includes('## Kai'), '장면 인물 이름도 괄호 메모를 떼고 맞춤');
 }
 {
@@ -1447,6 +1458,33 @@ console.log('[v0.6.11 — 한국어 표기]');
     ok(!nm.list[0].forms.ko, '받기만 하고 저장 안 함');
     ok(await app.applyKo(r.items) === 1 && app.names().list.find(e => e.id === 'x1').forms.ko === '송명', '고른 것만 넣음');
     ok(!app.koWarnings().some(w => w.form === '송명'), '드문 낱말은 경고하지 않음');
+}
+
+console.log('[v0.6.12 — 호칭 방향·잘림·숨김 경계]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const { hidePlan } = await import(R + '/src/inject.js');
+    const longStage = 'x'.repeat(150);
+    const p = Bd.parseBondParts({ bonds: [{ with: 'Rook', stage: longStage, stage_why: 'y'.repeat(300), self_ref: 'Rookie', facts: [] }], ties: [{ from: 'Rook', to: 'Wren', feeling: '', calls: 'little bird' }] });
+    ok(p.bonds[0].stage.length === 150 && p.bonds[0].why.length === 300 && p.bonds[0].selfRef === 'Rookie', '관계 단계·계기를 중간에 자르지 않음·자칭 읽기');
+    ok(p.ties.length === 1 && p.ties[0].calls === 'little bird', '호칭만 있는 관계선도 읽음');
+    const mk = (id, i, bonds, ties = []) => ({ id, from: { i }, to: { i: i + 1 }, title: id, summary: id, bonds, ties, state: { present: ['Rook', 'Wren'] } });
+    const built = Bd.buildBonds({ entries: [
+        mk('a', 0, [{ with: 'Rook', stage: 'allies', callsUser: 'boss', userCalls: 'Ro', selfRef: 'Rookie', facts: [] }], [{ from: 'Rook', to: 'Wren', feeling: 'protective of', note: 'old friends' }]),
+        mk('b', 2, [{ with: 'Wren', stage: 'friends', facts: [] }], [{ from: 'Rook', to: 'Wren', feeling: '', calls: 'little bird' }]),
+    ], userName: 'Ash' });
+    const t = Bd.bondsText({ built, present: ['Rook', 'Wren'], userName: 'Ash', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } });
+    ok(t.includes('Address (who → whom): Rook → Ash: "boss"; Ash → Rook: "Ro"; Rook refers to himself/herself as "Rookie"'), '호칭 줄에 방향·자칭', t);
+    ok(t.includes('- Rook → Wren: protective of (old friends); calls Wren "little bird"'), '관계선 호칭(감정은 앞 기록에서 이어 받음)', t);
+    // 숨김 끝을 기록 끝에 맞춤
+    const chat = Array.from({ length: 20 }, (_, i) => ({ mes: 'm'.repeat(40), is_user: i % 2 === 0, is_system: false }));
+    const isStory = m => !m.is_system;
+    const covered = new Uint8Array(20).fill(1);
+    const settings = { enabled: true, keep: { tokens: 60, slackTokens: 0 }, record: { batchTokens: 10 } };
+    const count = async x => x.length / 4;
+    const a = await hidePlan({ chat, isStory, covered, settings, count });
+    const b = await hidePlan({ chat, isStory, covered, settings, count, ends: new Set([3, 7, 11, 15, 19]) });
+    ok(a.to === 13 && b.to === 11, '숨김 끝을 장 끝에 맞춤', JSON.stringify([a.to, b.to]));
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);

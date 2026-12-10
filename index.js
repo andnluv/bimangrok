@@ -13,7 +13,7 @@ import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossar
 import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
 import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
-import { resolveLayers, planActs, planVolumes, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
+import { resolveLayers, planActs, planVolumes, detailFrontier, overlapActs, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
 import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
 import { plan as importPlan } from './src/importer.js';
@@ -138,6 +138,10 @@ function builtPlotBefore(before) {
 }
 
 // ---------- 막·권 ----------
+/** ①에서 장 그대로 들어가는 최근 회의 시작 — 막은 그 앞까지만 묶습니다. */
+function layerFrontier(d) {
+    return detailFrontier(d.entries, lastHidden(ctx().chat || []), state.settings.layers.recentEntries);
+}
 // 기록이 확정된 뒤 다 찬 막·권을 서기에게 묶게 합니다. 묶은 막·권도 기억 판 번호를 올립니다(① 내용이 바뀜).
 let layerJob = null;
 async function updateLayers({ quiet = false } = {}) {
@@ -148,7 +152,7 @@ async function updateLayers({ quiet = false } = {}) {
         let made = 0;
         try {
             if (resolveLayers(d)) bump(d);
-            for (const group of planActs(d.entries, d.acts, L)) {
+            for (const group of planActs(d.entries, d.acts, { ...L, frontier: layerFrontier(d) })) {
                 const prev = d.acts.filter(a => a.to.i < group[0].from.i).at(-1) || null;
                 const { value, profileId } = await askScribe(ctx(), state.settings, { system: LAYER_SYSTEM, user: buildLayerPrompt({ kind: 'act', items: group, previous: prev }), parse: parseLayer, what: '막 요약' });
                 if (state.diary !== d) return made;
@@ -427,6 +431,17 @@ async function count(text) {
 // ---------- 실제 숨김 ----------
 // 비망록이 숨긴 메시지에는 extra.bimangrok_hidden 표시를 남깁니다. 다시 풀 때는 이 표시가 있는 것만 풉니다.
 // 사용자가 직접 숨긴 메시지(/hide)는 건드리지 않고, 기록 대상에서도 빠집니다.
+/** 기록 끝 메시지 번호 — 끝 번호가 이야기 메시지가 아니면(시스템 메시지 등) 그 앞 이야기 메시지로 */
+function entryEnds(d, chat, isStory) {
+    const out = new Set();
+    for (const e of d.entries) {
+        if (e.empty || e.stale) continue;
+        let i = e.to.i;
+        while (i >= e.from.i && !(chat[i] && isStory(chat[i]))) i--;
+        if (i >= e.from.i) out.add(i);
+    }
+    return out;
+}
 function lastHidden(chat) {
     for (let i = chat.length - 1; i >= 0; i--) if (chat[i]?.is_system && chat[i]?.extra?.[HIDE_FLAG] === true) return i;
     return null;
@@ -454,7 +469,7 @@ function reconcileHidden({ dry = false, force = false } = {}) {
         const current = new Set();
         chat.forEach((m, i) => { if (m?.is_system && m.extra?.[HIDE_FLAG] === true) current.add(i); });
         const allowMove = force || state.appliedRev === null || state.appliedRev !== (d.rev || 0);
-        const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count, current, allowMove });
+        const hp = await hidePlan({ chat, isStory, covered: recorder.coverage(d), settings: state.settings, count, current, allowMove, ends: entryEnds(d, chat, isStory) });
         // 계산하는 사이 다른 채팅으로 바뀌었으면 손대지 않습니다(SillyTavern은 같은 chat 배열을 다시 씁니다).
         if (ctx().getCurrentChatId?.() !== chatId || state.diary !== d) return null;
         let hid = 0, shown = 0;
@@ -965,7 +980,21 @@ Object.assign(app, {
     layerInfo: () => {
         const d = state.diary, L = state.settings.layers;
         if (!d) return null;
-        return { acts: (d.acts || []).length, volumes: (d.volumes || []).length, nextActs: planActs(d.entries, d.acts || [], L).length, nextVolumes: planVolumes(d.acts || [], d.volumes || [], L).length };
+        const frontier = layerFrontier(d);
+        return { acts: (d.acts || []).length, volumes: (d.volumes || []).length, nextActs: planActs(d.entries, d.acts || [], { ...L, frontier }).length, nextVolumes: planVolumes(d.acts || [], d.volumes || [], L).length, overlap: overlapActs(d.acts || [], d.entries, frontier).length };
+    },
+    /** 최근 회와 겹쳐 ①에서 접히지 못하는 막을 지우고, 최근 회를 뺀 범위로 다시 묶습니다. */
+    regroupOverlap: async () => {
+        const d = state.diary;
+        if (!d) return;
+        const ids = new Set(overlapActs(d.acts || [], d.entries, layerFrontier(d)).map(a => a.id));
+        if (!ids.size) { notify('info', '최근 회와 겹친 막이 없습니다.'); return; }
+        d.acts = d.acts.filter(a => !ids.has(a.id));
+        d.volumes = (d.volumes || []).filter(v => !v.actIds.some(id => ids.has(id)));
+        logChange(d, 'layer', `최근 회와 겹친 막 ${ids.size}개 다시 묶기`, []);
+        bump(d); await saveDiary(d).catch(() => {});
+        const n = await updateLayers();
+        notify('success', `겹친 막 ${ids.size}개를 지우고 막·권 ${n}개를 다시 묶었습니다.`);
     },
     buildLayers: async () => {
         const n = await updateLayers();
