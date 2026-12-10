@@ -213,9 +213,12 @@ export class DiaryWindow {
                 : '기록 하나가 한 회입니다. 막·권 묶기가 꺼져 있습니다(설정 → 계층 요약).'));
         if (L.enabled) {
             const busy = this.app.layersBusy();
-            card.append(h('div', { class: 'bmr-actions small' },
+            card.append(...[h('div', { class: 'bmr-actions small' },
                 btn(busy ? '묶는 중…' : '지금 막·권 묶기', () => this.app.buildLayers(), { ic: 'refresh', disabled: busy || !(li?.nextActs || li?.nextVolumes) }),
-                h('span', { class: 'bmr-note' }, li?.nextActs || li?.nextVolumes ? `묶을 수 있는 막 ${li.nextActs}개 · 권 ${li.nextVolumes}개` : '기록이 확정될 때 자동으로 묶습니다.')));
+                h('span', { class: 'bmr-note' }, li?.nextActs || li?.nextVolumes ? `묶을 수 있는 막 ${li.nextActs}개 · 권 ${li.nextVolumes}개` : '기록이 확정될 때 자동으로 묶습니다.')),
+            li?.overlap ? h('div', { class: 'bmr-actions' },
+                btn(busy ? '묶는 중…' : `최근 회와 겹친 막 ${li.overlap}개 다시 묶기`, () => this.app.regroupOverlap(), { ic: 'refresh', disabled: busy }),
+                h('span', { class: 'bmr-note' }, '①에서 장 그대로 넣는 최근 회가 섞인 막은 통째로 접히지 못해 예산을 더 씁니다. 최근 회를 빼고 다시 묶습니다(서기 호출).')) : null].filter(Boolean));
         }
         const epItem = ep => h('li', { class: `bmr-ep${ep.stale ? ' stale' : ''}` },
             h('button', { type: 'button', class: 'bmr-ep-btn', onclick: () => this.app.jump(ep.from) },
@@ -438,6 +441,7 @@ export class DiaryWindow {
             for (const t of B.ties) ties.append(h('div', { class: 'bmr-field' },
                 h('div', { class: 'bmr-row' }, h('strong', {}, `${t.from} → ${t.to}`), h('span', {}, this.t(t.feeling))),
                 t.note ? h('p', { class: 'bmr-note' }, this.t(t.note)) : null,
+                t.calls ? h('p', { class: 'bmr-note' }, `호칭: 「${t.calls}」`) : null,
                 h('p', { class: 'bmr-meta' }, `${t.at}${t.history.length ? ` · 이전: ${t.history.map(x => x.feeling).join(' → ')}` : ''}`),
                 h('div', { class: 'bmr-actions small' }, btn('숨기기', () => this.app.hideTie(t.from, t.to), { ic: 'eyeOff' }))));
             wrap.append(ties);
@@ -452,7 +456,7 @@ export class DiaryWindow {
         const card = h('section', { class: `bmr-card${inScene ? ' bmr-here' : ''}` },
             h('div', { class: 'bmr-entry-head' }, h('strong', {}, b.name), inScene ? h('span', { class: 'bmr-badge soft' }, '장면에 있음') : null, b.stage ? h('span', { class: 'bmr-badge' }, this.t(b.stage)) : null));
         if (b.stageHistory.length) card.append(h('p', { class: 'bmr-note' }, b.stageHistory.map(x => `${this.t(x.stage)}${x.why ? ` — ${this.t(x.why)}` : ''} (${x.at})`).join(' → ')));
-        const addr = [b.callsUser && `${b.name} → ${B.userName || '유저'}: 「${b.callsUser}」`, b.userCalls && `${B.userName || '유저'} → ${b.name}: 「${b.userCalls}」`].filter(Boolean);
+        const addr = [b.callsUser && `${b.name} → ${B.userName || '유저'}: 「${b.callsUser}」`, b.userCalls && `${B.userName || '유저'} → ${b.name}: 「${b.userCalls}」`, b.selfRef && `${b.name} 자칭: 「${b.selfRef}」`].filter(Boolean);
         if (addr.length) card.append(h('div', { class: 'bmr-row' }, h('span', { class: 'bmr-k' }, '호칭'), h('span', {}, addr.join(' · '))));
         if (b.addressHistory.length > 2) card.append(h('p', { class: 'bmr-meta' }, `호칭 변화: ${b.addressHistory.map(x => `${x.prev || '—'} → ${x.form} (${x.at})`).join(' · ')}`));
 
