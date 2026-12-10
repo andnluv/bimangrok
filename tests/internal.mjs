@@ -530,6 +530,36 @@ console.log('[v0.3 인연록 — 순수 함수]');
     ok(Bd.presentNames({ present: ['연화'] }, x => x, '연화', ['Kai']).join() === 'Kai', '장면에 유저뿐이면 카드 인물로 대신');
 }
 
+console.log('[v0.6.13 장면 밖 인물]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const mk = (id, a, b, p) => ({ id, from: { i: a }, to: { i: b }, ...p });
+    const ents = [
+        mk('o1', 0, 9, { state: { present: ['Kai'] }, bonds: [{ with: 'Kai', stage: 'lovers', callsUser: '루루', facts: [] }, { with: '韓瑞', stage: 'wary rival', userCalls: '阿瑞', callsUser: '', facts: [{ kind: 'promise', text: 'Owes the user a horse', knownBy: [] }, { kind: 'secret', text: 'Plans to defect', knownBy: ['韓瑞', 'Rook'] }] }, { with: 'Mira', stage: 'friends', userCalls: '主公', facts: [] }],
+            ties: [{ from: 'Kai', to: '韓瑞', feeling: 'distrust', note: '', calls: '' }] }),
+        mk('o2', 10, 19, { state: { present: ['Kai'] }, bonds: [{ with: 'Rook', stage: 'servant', facts: [] }] }),
+    ];
+    const b = Bd.buildBonds({ entries: ents, userName: '하늘' });
+    const formsFor = n => (n === '韓瑞' ? ['한서', '瑞之'] : []);
+    let got = Bd.mentionedNames(b, '하늘: 한서가 그 말을 했다고? Kai가 웃었다.', ['Kai'], { formsFor });
+    ok(got.join() === '韓瑞', '명부의 다른 표기로 장면 밖 인물 찾기', got.join());
+    ok(Bd.mentionedNames(b, '韩瑞到了', ['Kai'], { formsFor }).join() === '韓瑞', '번체·간체 차이 무시');
+    ok(Bd.mentionedNames(b, '阿瑞呢?', ['Kai']).join() === '韓瑞', '유저가 부르는 호칭으로도 찾기');
+    ok(!Bd.mentionedNames(b, '主公请看', ['Kai']).length, '호칭뿐인 말(주공)로는 안 잡음');
+    ok(!Bd.mentionedNames(b, 'Kai smiled.', ['Kai']).length, '장면 인물은 빼기');
+    ok(!Bd.mentionedNames(b, 'a rookie mistake', ['Kai']).length && Bd.mentionedNames(b, 'Ask Rook.', ['Kai']).join() === 'Rook', '영문은 단어 단위로');
+    got = Bd.mentionedNames(b, 'Rook and Mira... then 韓瑞', ['Kai'], { max: 2 });
+    ok(got.join() === '韓瑞,Mira', '마지막에 나온 순 · 최대 인원', got.join());
+    const set = { bonds: { filterKnowledge: true, mentioned: { items: 3 } } };
+    const txt = Bd.offstageText({ built: b, names: ['韓瑞'], present: ['Kai'], userName: '하늘', settings: set });
+    ok(txt.includes('## 韓瑞 (not in the scene)') && txt.includes('Stage: wary rival') && txt.includes('하늘 → 韓瑞: "阿瑞"') && txt.includes('Owes the user a horse') && txt.includes('Kai → 韓瑞: distrust'), '장면 밖 요약 내용', txt);
+    ok(!txt.includes('Plans to defect'), '장면 밖 인물의 비밀은 장면 인물이 모르면 안 넣음');
+    ok(Bd.offstageText({ built: b, names: [], present: ['Kai'], userName: '하늘', settings: set }) === '', '없으면 빈 글');
+    const { normalize: nz } = await import(R + '/src/settings.js');
+    const S0 = nz({});
+    ok(S0.bonds.mentioned.enabled && S0.bonds.mentioned.scan === 4 && S0.bonds.mentioned.max === 2, '기본값: 켬 · 4개 · 2명');
+}
+
 console.log('[v0.3 OOC 형식]');
 {
     const St = await import(R + '/src/status.js');
@@ -595,10 +625,23 @@ console.log('[v0.3 인연록 — 통합]');
     await env.emit('cc'); await sleep(50);
     await env.gen();
     ok(env.prompts.bimangrok_story.v.includes('Stage: friends') && !env.prompts.bimangrok_story.v.includes('Recent intimate'), '기록을 지우면 인연록도 따라감');
+    // 장면 밖 인물: 이름이 나오면 낮은 깊이에 따로, ① 덩어리는 그대로
+    const d3 = env.diary(); d3.entries[0].bonds.push({ with: 'Mira', stage: 'old friend', facts: [{ kind: 'promise', text: 'Mira will guard the gate', knownBy: [] }] }); d3.rev = (d3.rev || 0) + 1;
+    env.files.set(`bimangrok-${d3.id}.json`, JSON.stringify(d3));
+    await env.emit('cc'); await sleep(50);
+    await env.gen();
+    const fixedBefore = env.prompts.bimangrok_story.v;
+    ok(!env.prompts.bimangrok_offstage?.v && !fixedBefore.includes('## Mira'), '장면 밖 인물은 이름이 안 나오면 넣지 않음');
+    env.chat.push({ name: '하늘', is_user: true, is_system: false, send_date: 'm1', mes: 'Mira는 어디 갔지?' });
+    await env.gen();
+    const off = env.prompts.bimangrok_offstage;
+    ok(off?.v?.includes('## Mira (not in the scene)') && off.v.includes('Mira will guard the gate') && off.d === 6, '이름이 나오면 장면 밖 인물 주입(깊이 6)', JSON.stringify(off));
+    ok(env.prompts.bimangrok_story.v === fixedBefore, '장면 밖 인물이 바뀌어도 ① 덩어리 그대로(캐시)');
+    env.chat.pop();
     // 끄기
     S.bonds.inject = false; S.inject.scene = false;
     await env.gen();
-    ok(!(env.prompts.bimangrok_story?.v || '').includes('<relationships') && !env.prompts.bimangrok_scene?.v, '② ③ 끄기');
+    ok(!(env.prompts.bimangrok_story?.v || '').includes('<relationships') && !env.prompts.bimangrok_scene?.v && !env.prompts.bimangrok_offstage?.v, '② ③ 끄기');
 }
 
 // ---------- v0.4 ----------

@@ -3,7 +3,7 @@
 // 그래서 기록을 지우거나 다시 쓰면 인연록도 저절로 따라 바뀝니다.
 // 사용자가 손댄 것(못박기·숨긴 항목·고친 글·인지 범위)은 diary.bonds에 따로 두고 위에 덮습니다.
 
-import { nameKey, stripNotes, titleBase } from './namekey.js';
+import { nameKey, stripNotes, titleBase, foldHan, isBareTitle } from './namekey.js';
 
 export const FACT_KINDS = ['first', 'promise', 'gift', 'date', 'like', 'secret', 'fact'];
 export const FACT_LABEL = { first: '처음', promise: '약속·조건', gift: '선물', date: '기념일', like: '취향', secret: '비밀', fact: '사실' };
@@ -304,6 +304,74 @@ export function bondsText({ built, present, userName, settings }) {
     if (ties.length) parts.push(`## Between them\n${ties.map(t => `- ${t.from} → ${t.to}: ${[t.feeling && `${t.feeling}${t.note ? ` (${t.note})` : ''}`, t.calls && `calls ${t.to} "${t.calls}"`].filter(Boolean).join('; ')}`).join('\n')}`);
     if (!parts.length) return '';
     return `<relationships with="${userName || 'user'}">\nRelationship ledger for characters in the current scene. Do not skip relationship stages. Characters only know what they witnessed or were told.\n\n${parts.join('\n\n')}\n</relationships>`;
+}
+
+// ---------- 장면 밖 인물(최근 대화에 이름이 나온 상대) ----------
+const ASCII = /^[\x20-\x7e]+$/;
+const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * 장면에 없지만 최근 글에 이름이 나온 인연록 상대. 마지막으로 나온 것부터 max명.
+ * 찾는 표기: 인연록 이름 + 명부의 다른 표기(formsFor) + 유저가 그 인물을 부르는 호칭(호칭뿐인 말은 뺌).
+ * 한 글자 한자·두 글자 이하 영문 표기는 너무 흔해 쓰지 않습니다.
+ * @param {object} built buildBonds 결과
+ * @param {string} text 최근 메시지 글(오래된 → 최근)
+ * @param {string[]} present 장면 인물(대표 표기)
+ */
+export function mentionedNames(built, text, present, { formsFor = () => [], max = 2 } = {}) {
+    if (!text || max <= 0) return [];
+    const hay = foldHan(String(text).normalize('NFKC')).toLowerCase();
+    const canon = built.canon || (x => x);
+    const here = new Set(present.map(n => norm(canon(n))));
+    const shared = new Map();
+    for (const b of built.bonds) if (b.userCalls) shared.set(norm(b.userCalls), (shared.get(norm(b.userCalls)) || 0) + 1);
+    const out = [];
+    for (const b of built.bonds) {
+        const k = norm(b.name);
+        if (here.has(k) || (built.userKey && k === built.userKey)) continue;
+        const forms = new Set([b.name, ...formsFor(b.name), ...(b.userCalls && shared.get(norm(b.userCalls)) === 1 && !isBareTitle(b.userCalls) ? [b.userCalls] : [])]
+            .map(f => nameKey(f)).filter(f => (ASCII.test(f) ? f.length >= 3 : [...f].length >= 2) && !isBareTitle(f)));
+        let at = -1;
+        for (const f of forms) {
+            if (ASCII.test(f)) { const m = [...hay.matchAll(new RegExp(`(?<![a-z0-9])${reEsc(f)}(?![a-z0-9])`, 'g'))].at(-1); if (m) at = Math.max(at, m.index); }
+            else at = Math.max(at, hay.lastIndexOf(f));
+        }
+        if (at >= 0) out.push({ name: b.name, at });
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, max).map(x => x.name);
+}
+
+/**
+ * 장면 밖 인물의 인연록 요약 — 관계 단계·호칭·못박기와 최근 항목 몇 개.
+ * 매 턴 바뀔 수 있어 ① 덩어리와 따로, 낮은 깊이에 넣습니다(캐시를 깨지 않게).
+ * 인지 범위는 '장면에 있는 사람'을 기준으로 거릅니다(그 인물 본인은 장면에 없으므로).
+ */
+export function offstageText({ built, names, present, userName, settings }) {
+    if (!names?.length) return '';
+    const B = settings.bonds, M = B.mentioned || {};
+    if (built.canon) present = [...new Set(present.map(built.canon).filter(Boolean))];
+    const userKey = built.userKey ?? (userName ? norm(userName) : '');
+    const want = new Set(names.map(norm)), here = new Set(present.map(norm));
+    const parts = [];
+    for (const b of built.bonds) {
+        if (!want.has(norm(b.name))) continue;
+        const rows = [];
+        if (b.stage) rows.push(`Stage: ${b.stage}`);
+        const addr = [b.callsUser && `${b.name} → ${userName || 'user'}: "${b.callsUser}"`, b.userCalls && `${userName || 'User'} → ${b.name}: "${b.userCalls}"`].filter(Boolean);
+        if (addr.length) rows.push(`Address (who → whom): ${addr.join('; ')}`);
+        for (const p of b.pins) rows.push(`Fixed (set by user, never contradict): ${p.text}`);
+        const items = [];
+        for (const it of b.items.slice().reverse()) {
+            if (items.length >= (M.items ?? 3)) break;
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name), userName) : { show: true, note: '' };
+            if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
+        }
+        rows.push(...items);
+        const ties = built.ties.filter(t => (here.has(norm(t.from)) && norm(t.to) === norm(b.name)) || (norm(t.from) === norm(b.name) && here.has(norm(t.to))));
+        for (const t of ties) rows.push(`- ${t.from} → ${t.to}: ${[t.feeling, t.calls && `calls ${t.to} "${t.calls}"`].filter(Boolean).join('; ')}`);
+        if (rows.length) parts.push(`## ${b.name} (not in the scene)\n${rows.join('\n')}`);
+    }
+    if (!parts.length) return '';
+    return `<offstage_relationships with="${userName || 'user'}">\nCharacters named in recent messages who are NOT in the current scene. Background for how they are talked about — do not bring them into the scene unless the story does.\n\n${parts.join('\n\n')}\n</offstage_relationships>`;
 }
 
 /** 서기에게 보내는 지금 인연록(관계 단계·호칭·못박기 한 줄씩) */

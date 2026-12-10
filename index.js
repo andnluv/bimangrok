@@ -12,7 +12,7 @@ import { track, statusBlock, detectRule, importRule as parseImportedRule, export
 import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, glossaryLines, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups, koWarnings, KO_FILL_SYSTEM, buildKoFill, parseKoFill, applyKoFill } from './src/names.js';
 import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
-import { buildBonds, sceneState, sceneText, presentNames, bondsText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
+import { buildBonds, sceneState, sceneText, presentNames, bondsText, mentionedNames, offstageText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 import { resolveLayers, planActs, planVolumes, detailFrontier, overlapActs, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
 import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
@@ -31,6 +31,7 @@ const state = {
     qCache: null,       // { key, vec } — 검색 쿼리 벡터(같은 글이면 다시 부르지 않음, 스와이프 등)
     searchWarned: null, // 검색 오류를 알린 채팅
     lastRecall: null,   // 미리보기용 마지막 검색 결과
+    lastOffstage: null, // 마지막 생성 때 넣은 장면 밖 인물
 };
 const bump = d => { d.rev = (d.rev || 0) + 1; };
 
@@ -255,6 +256,31 @@ async function bondsPlan(sc) {
     return out;
 }
 
+/**
+ * ②' 장면 밖 인물 — 최근 메시지에 이름이 나왔지만 장면에 없는 상대의 요약.
+ * 매 턴 바뀔 수 있어 ① 덩어리 밖, 장면 상태와 같은 깊이에 넣습니다.
+ * @param {number} [skipLast] 리롤 중이면 1(다시 쓰는 마지막 응답은 빼고 봄)
+ */
+async function offstagePlan(present, skipLast = 0) {
+    const s = state.settings, M = s.bonds.mentioned;
+    const out = { text: '', tokens: 0, names: [] };
+    if (!s.bonds.inject || !M.enabled || !state.diary) return out;
+    const chat = (ctx().chat || []).slice(0, skipLast ? -skipLast : undefined);
+    const parts = [];
+    for (let i = chat.length - 1; i >= 0 && parts.length < M.scan; i--) {
+        const m = chat[i];
+        if (!isStory(m)) continue;
+        const t = m.is_user ? [userText(m), m.mes].filter((x, k, a) => x && a.indexOf(x) === k).join('\n') : String(m.mes || '');
+        parts.unshift(t);
+    }
+    const b = built();
+    const formsFor = n => { const e = findByForm(names(), n); return e ? formsOf(e) : []; };
+    out.names = mentionedNames(b, parts.join('\n'), present, { formsFor, max: M.max });
+    out.text = offstageText({ built: b, names: out.names, present, userName: ctx().name1 || '', settings: s });
+    out.tokens = out.text ? await count(out.text) : 0;
+    return out;
+}
+
 // ---------- C. 상태창 ----------
 // 규칙은 카드(또는 그룹)마다 settings.status.rules에 둡니다. 없으면 최근 응답으로 자동 감지해 저장합니다.
 function cardKey(c = ctx()) {
@@ -346,7 +372,7 @@ async function loadChat() {
     clearPrompts(c);
     recorder.stop();
     ui.closeRecap?.();
-    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null; plotCache = null; state.qCache = null; state.lastRecall = null;
+    state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null; plotCache = null; state.qCache = null; state.lastRecall = null; state.lastOffstage = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
     if (!state.chatId) { ui.render(); return; }
@@ -550,6 +576,9 @@ globalThis.bimangrokInterceptor = async function (chat, contextSize, abort, type
         const fixed = [r.head, r.sp.story, r.bp.text, r.plot].filter(Boolean).join('\n\n');
         if (fixed) c.setExtensionPrompt(KEYS.story, `${r.header}\n${fixed}`, 1, chat.length, false, 0);
         if (r.scene) c.setExtensionPrompt(KEYS.scene, `${r.header}\n${r.scene}`, 1, state.settings.inject.sceneDepth, false, 0);
+        const op = await offstagePlan(r.bp.present, rerolling ? 1 : 0);
+        state.lastOffstage = op;
+        if (op.text) c.setExtensionPrompt(KEYS.offstage, `${r.header}\n${op.text}`, 1, state.settings.inject.sceneDepth, false, 0);
         // 찾은 기록 — 매 턴 바뀔 수 있어 고정 덩어리와 따로, 낮은 깊이에
         const boundary = lastHidden(c.chat || []);
         const rc = await recallPlan(boundary, r.sp.detailed);
@@ -665,7 +694,7 @@ const app = {
         const remaining = chat.filter(m => !m?.is_system).length - hp.hid + hp.shown;
         const sb = statusBlock(statusTrack(), state.settings.status, currentRule());
         return {
-            status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth, bp: r.bp,
+            status: sb, statusTokens: sb ? await count(sb) : 0, statusDepth: state.settings.status.depth, bp: r.bp, offstage: await offstagePlan(r.bp.present),
             hide: hp, nowHidden, sp: r.sp, lang: r.lang, header: r.header, depth: Math.max(0, remaining),
             scene: r.scene, sceneTokens: r.scene ? await count(r.scene) : 0, sceneSkip: r.sceneSkip, sceneAt: r.sceneAt, boundary, preset: readPreset(c), cache,
             plot: r.plot, plotTokens: r.plotTokens, head: r.head, headTokens: r.headTokens, recall: state.lastRecall, recallTokens: state.lastRecall?.text ? await count(state.lastRecall.text) : 0, recallDepth: state.settings.search.depth,
