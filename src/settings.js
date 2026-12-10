@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.12';
+export const VERSION = '0.6.13';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -36,6 +36,7 @@ export const DEFAULTS = Object.freeze({
         itemsPerBond: 12,       // 상대마다 넣을 최근 항목 수
         sceneHistory: 3,        // 관계별 최근 장면 이력 개수(0이면 넣지 않음)
         budget: 3000,           // ② 최대 토큰(넘으면 최근에 나온 상대부터 남김)
+        mentioned: { enabled: true, scan: 4, max: 2, items: 3 }, // 장면 밖이라도 최근 메시지 scan개에 이름이 나온 상대 max명을 요약으로(장면 상태와 같은 깊이)
     },
     keep: {
         tokens: null,           // 원문 유지 범위(토큰). 비어 있으면 원문을 빼지 않음
@@ -122,6 +123,7 @@ export function normalize(raw) {
         bonds: {
             enabled: r.bonds?.enabled !== false, inject: r.bonds?.inject !== false, filterKnowledge: r.bonds?.filterKnowledge !== false,
             itemsPerBond: num(r.bonds?.itemsPerBond, 1, 60, 12), sceneHistory: num(r.bonds?.sceneHistory, 0, 10, 3), budget: num(r.bonds?.budget, 300, 30000, 3000),
+            mentioned: { enabled: r.bonds?.mentioned?.enabled !== false, scan: num(r.bonds?.mentioned?.scan, 1, 20, 4), max: num(r.bonds?.mentioned?.max, 1, 5, 2), items: num(r.bonds?.mentioned?.items, 0, 12, 3) },
         },
         keep: { paused: r.keep?.paused === true, slackTokens: r.keep?.slackTokens == null || r.keep?.slackTokens === '' || !Number.isFinite(Number(r.keep?.slackTokens)) ? null : num(r.keep.slackTokens, 0, 500000, null), tokens: keepRaw === null || keepRaw === '' || keepRaw === undefined || !Number.isFinite(Number(keepRaw)) ? null : num(keepRaw, 1000, 1000000, null) },
         inject: {

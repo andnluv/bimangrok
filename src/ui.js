@@ -904,6 +904,7 @@ export class DiaryWindow {
         if (d.head) wrap.append(this.block('이전 채팅 · 페르소나', d.head, d.headTokens, '① 덩어리 맨 앞 · 인계·페르소나를 바꿀 때만 바뀜', d.header));
         wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `${[lv.volume ? `권 ${lv.volume}` : '', lv.act ? `막 ${lv.act}` : '', `장 ${lv.entry ?? sp.storyEntries}`].filter(Boolean).join(' · ')}${sp.omitted ? ` · 예산 밖 ${sp.omitted}개 생략` : ''} · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
         if (d.bp) wrap.append(this.block('② 인연록', d.bp.text, d.bp.tokens, `상대 ${d.bp.present.join(', ') || '없음'} · ① 바로 아래 같은 덩어리`, d.header));
+        if (d.offstage && this.app.settings().bonds.mentioned.enabled) wrap.append(this.block('②\' 장면 밖 인물', d.offstage.text, d.offstage.tokens, `${d.offstage.names.length ? d.offstage.names.join(', ') : '최근 메시지에 나온 장면 밖 상대 없음'} · 깊이 ${this.app.settings().inject.sceneDepth} · 매 턴 바뀔 수 있음`, d.header));
         if (d.plot !== undefined) wrap.append(this.block('약속·복선 · 달라진 점', d.plot, d.plotTokens, '① 덩어리 끝 · 기억 판이 바뀔 때만 바뀜', d.header));
         const rc = d.recall, ss = this.app.settings().search;
         if (ss.enabled) {
@@ -1050,6 +1051,11 @@ export class DiaryWindow {
                 field('상대마다 항목 수', numInput(s.bonds.itemsPerBond, v => { s.bonds.itemsPerBond = Number(v) || 12; }, { min: 1, max: 60 })),
                 field('최근 장면 이력 개수', numInput(s.bonds.sceneHistory, v => { s.bonds.sceneHistory = Math.max(0, Number(v) || 0); }, { min: 0, max: 10 }),
                     '관계별로 최근 친밀한 장면의 행위·자세를 이만큼 넣어 같은 것을 되풀이하지 않게 합니다. 0이면 넣지 않습니다.'),
+                check(s.bonds.mentioned.enabled, '②\' 장면 밖 인물도 요약으로 넣기 (최근 메시지에 이름이 나온 상대 — 관계 단계·호칭·못박기·항목 몇 개)', v => { s.bonds.mentioned.enabled = v; }),
+                field('찾을 최근 메시지 수', numInput(s.bonds.mentioned.scan, v => { s.bonds.mentioned.scan = Number(v) || 4; }, { min: 1, max: 20 }), '지금 입력을 포함해 이만큼 거슬러 이름을 찾습니다. 명부의 다른 표기와 유저가 부르는 호칭도 찾습니다(주공·장군 같은 호칭뿐인 말과 한 글자 이름은 빼고).'),
+                field('장면 밖 인물 최대 인원', numInput(s.bonds.mentioned.max, v => { s.bonds.mentioned.max = Number(v) || 2; }, { min: 1, max: 5 })),
+                field('장면 밖 인물마다 항목 수', numInput(s.bonds.mentioned.items, v => { s.bonds.mentioned.items = Math.max(0, Number(v) || 0); }, { min: 0, max: 12 }),
+                    '매 턴 바뀔 수 있어 ① 덩어리가 아니라 장면 상태와 같은 깊이에 따로 넣습니다(앞쪽 캐시는 그대로).'),
                 field('② 최대 토큰', numInput(s.bonds.budget, v => { s.bonds.budget = Number(v) || 3000; }, { min: 300, max: 30000, step: 100 }),
                     '넘치면 항목 수를 줄이고, 그래도 넘치면 장면 이력과 대사를 줄입니다. 못박기는 항상 넣습니다.')),
             section('다시 열기',

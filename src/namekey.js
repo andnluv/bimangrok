@@ -45,6 +45,9 @@ const SUFFIX = ['장군', '대장군', '도독', '승상', '공자', '낭자', '
     'さん', '様', 'さま', '殿', 'くん', '君', 'ちゃん', '先輩', '先生'];
 const PREFIX = ['lord', 'lady', 'general', 'sir', 'master', 'prince', 'princess', 'king', 'queen', 'mr.', 'mrs.', 'ms.', 'miss', 'dr.', 'captain', 'commander'];
 const SUFFIX_KEYS = [...new Set(SUFFIX.map(foldHan))].sort((a, b) => b.length - a.length);
+const TITLE_SET = new Set([...SUFFIX_KEYS, ...PREFIX, '主公', '主上', '大哥', '哥哥', '姐姐', '妹妹', '夫君', '娘子']);
+/** 호칭뿐인 말인지(주공·장군·Lord 등) — 이름 찾기에서 흔한 호칭으로 엉뚱한 인물을 잡지 않게. */
+export function isBareTitle(s) { return TITLE_SET.has(nameKey(s)); }
 
 /**
  * 호칭을 떼서 이미 아는 이름이 되면 그 열쇠를, 아니면 null.

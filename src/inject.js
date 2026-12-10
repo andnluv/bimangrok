@@ -5,7 +5,7 @@
 import { readPreset, detectLang } from './preset.js';
 import { storyUnits, unitBlock } from './layers.js';
 
-export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status', recall: 'bimangrok_recall' };
+export const KEYS = { story: 'bimangrok_story', scene: 'bimangrok_scene', status: 'bimangrok_status', recall: 'bimangrok_recall', offstage: 'bimangrok_offstage' };
 const IN_CHAT = 1, SYSTEM = 0;
 
 export const HEADER = {
