@@ -21,7 +21,8 @@ export function langOf(s) {
 /** 이름처럼 생겼는지(짧고 문장이 아님) */
 export function nameLike(s) {
     const t = String(s || '').trim();
-    if (!t || t.length > 24 || SENT.test(t)) return false;
+    // Dr. Han · J. Smith처럼 줄임말 뒤 점은 문장 끝으로 보지 않습니다.
+    if (!t || t.length > 24 || SENT.test(t.replace(/\b(?:Dr|Mr|Mrs|Ms|St|Jr|Sr|Prof|Capt|Lt|Sgt|[A-Z])\.(?=\s|[A-Z]|$)/g, m => m.slice(0, -1)))) return false;
     if (/^\/.*\/[a-z]*$/i.test(t) || /[{}<>=*#@]/.test(t)) return false;
     if (t.split(/\s+/).length > 4) return false;
     return true;
@@ -166,7 +167,7 @@ export function buildSeedPrompt(sources, lines = 5) {
 }
 
 export function parseSeed(text, sources) {
-    const s = String(text || '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    const s = String(text || '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/^[\s\S]*?<\/(think|thinking|reasoning)>/i, '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
     const a = s.indexOf('['), b = s.lastIndexOf(']');
     if (a < 0 || b < a) return null;
     let arr;

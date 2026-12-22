@@ -46,7 +46,7 @@ const fmt = n => Number(n || 0).toLocaleString('ko-KR');
 const when = t => { try { return new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 
 export class DiaryWindow {
-    constructor(app) { this.app = app; this.root = null; this.tab = 'story'; this.recapEl = null; this.editing = null; this.previewData = null; }
+    constructor(app) { this.app = app; this.root = null; this.tab = 'story'; this.recapEl = null; this.editing = null; this.previewData = null; this.dirty = new WeakSet(); this.composing = false; this.refreshLater = false; }
 
     /** 요술봉 메뉴 항목 + 확장 설정 패널 항목. 둘 다 못 찾으면 알립니다(조용히 포기하지 않음). */
     registerMenu(tries = 0) {
@@ -103,6 +103,11 @@ export class DiaryWindow {
         this.openedAt = Date.now(); this.downOnBackdrop = false;
         this.root = h('div', { class: 'bmr-overlay', onclick: e => { if (e.target === this.root && this.downOnBackdrop && Date.now() - this.openedAt > 500) this.close(); this.downOnBackdrop = false; } });
         this.root.addEventListener('pointerdown', e => { this.downOnBackdrop = e.target === this.root; });
+        // 쓰던 글 지키기(refresh): 손댄 칸을 표시해 두고, 한글 조합 중에는 다시 그리기를 미룹니다.
+        this.root.addEventListener('input', e => this.dirty.add(e.target), true);
+        this.root.addEventListener('change', e => this.dirty.delete(e.target), true);
+        this.root.addEventListener('compositionstart', () => { this.composing = true; });
+        this.root.addEventListener('compositionend', () => { this.composing = false; if (this.refreshLater) setTimeout(() => this.refresh()); });
         this.syncViewport = () => {
             const v = globalThis.visualViewport, r = this.root; if (!r) return;
             r.style.setProperty('--bmr-vw', `${Math.round(v?.width || innerWidth)}px`);
@@ -128,7 +133,7 @@ export class DiaryWindow {
             globalThis.visualViewport?.removeEventListener('resize', this.syncViewport);
             globalThis.visualViewport?.removeEventListener('scroll', this.syncViewport);
         }
-        this.root?.remove(); this.root = null; this.editing = null;
+        this.root?.remove(); this.root = null; this.editing = null; this.composing = false; this.refreshLater = false;
     }
 
     /** 탭 하나가 깨져도 창 전체가 비지 않도록 오류를 그 자리에 보여 줍니다. */
@@ -136,6 +141,38 @@ export class DiaryWindow {
         try { return fn(); } catch (e) {
             console.error('[비망록] 탭 그리기 실패', e);
             return h('div', { class: 'bmr-empty' }, `이 탭을 그리지 못했습니다: ${e?.message || e}`);
+        }
+    }
+
+    /**
+     * 기록·번역·막 묶기가 끝날 때처럼 사용자가 누르지 않은 다시 그리기. 쓰던 글·커서 위치를 새로 그린 칸으로 옮깁니다.
+     * (버튼으로 저장한 뒤에는 render()를 바로 부르므로 이미 저장한 글이 되살아나지 않습니다.)
+     */
+    refresh() {
+        if (!this.root) return;
+        if (this.composing) { this.refreshLater = true; return; }
+        this.refreshLater = false;
+        const all = () => [...this.root.querySelectorAll('.bmr-body textarea, .bmr-body input:not([type=checkbox]):not([type=file])')];
+        // 같은 자리인지: 종류·안내 글이 같은 칸 중 몇 번째인지, 그리고 그 수가 그대로인지
+        const tag = () => { const seen = {}, list = all().map(n => { const k = `${n.tagName}|${n.type}|${n.placeholder}`; seen[k] = (seen[k] || 0) + 1; return { n, k, i: seen[k] }; }); return { list, seen }; };
+        const active = document.activeElement, was = tag();
+        const keep = was.list.filter(x => this.dirty.has(x.n) || x.n === active).map(x => {
+            let sel = null; try { sel = [x.n.selectionStart, x.n.selectionEnd]; } catch { /* number 칸 */ }
+            return { ...x, dirty: this.dirty.has(x.n), value: x.n.value, sel, focus: x.n === active, top: x.n.scrollTop };
+        });
+        this.render();
+        if (!keep.length || !this.root) return;
+        const now = tag();
+        for (const k of keep) {
+            if (now.seen[k.k] !== was.seen[k.k]) continue;
+            const n = now.list.find(x => x.k === k.k && x.i === k.i)?.n; if (!n) continue;
+            if (k.dirty && n.value !== k.value) {
+                n.value = k.value;
+                n.dispatchEvent(new Event('input', { bubbles: true }));
+                // 값을 코드로 넣으면 칸을 떠날 때 change가 나지 않아 설정 칸이 저장되지 않습니다.
+                n.addEventListener('blur', () => { if (this.dirty.has(n)) n.dispatchEvent(new Event('change', { bubbles: true })); }, { once: true });
+            }
+            if (k.focus) { n.focus({ preventScroll: true }); try { if (k.sel?.[0] != null) n.setSelectionRange(...k.sel); } catch { /* number 칸 */ } n.scrollTop = k.top; }
         }
     }
 
@@ -150,7 +187,7 @@ export class DiaryWindow {
                     btn('', () => this.close(), { cls: 'bmr-icon-btn', ic: 'x' }))),
             h('nav', { class: 'bmr-tabs' },
                 ...[['story', '이야기', 'bookOpen'], ['records', '기록', 'list'], ['bonds', '인연', 'heart'], ['status', '상태', 'activity'], ['names', '이름', 'users'], ['preview', '미리보기', 'eye'], ['settings', '설정', 'sliders']].map(([id, label, ic]) =>
-                    h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
+                    h('button', { type: 'button', class: `bmr-tab${this.tab === id ? ' on' : ''}`, onclick: () => { this.tab = id; this.render(); const b = this.root?.querySelector('.bmr-body'); if (b) b.scrollTop = 0; if (id === 'preview') this.runPreview(); } }, icon(ic, 16), h('span', {}, label)))),
             h('div', { class: 'bmr-body' }, this.safeTab(() => this.tab === 'story' ? this.storyTab() : this.tab === 'records' ? this.records() : this.tab === 'bonds' ? this.bondsTab() : this.tab === 'status' ? this.statusTab() : this.tab === 'names' ? this.namesTab() : this.tab === 'preview' ? this.preview() : this.settingsTab())));
         const scroll = this.root.querySelector('.bmr-body')?.scrollTop || 0;
         this.root.replaceChildren(win);

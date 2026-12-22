@@ -17,7 +17,14 @@ export function readPreset(ctx) {
     const prompts = new Map((Array.isArray(s.prompts) ? s.prompts : []).map(p => [p?.identifier, p]));
     const on = order.filter(o => o?.enabled && o.identifier).map(o => o.identifier);
     const yr = on.filter(id => id.startsWith('yr-'));
-    if (!yr.length) return empty;
+    if (!yr.length) {
+        // 언어 토글이 없는 프리셋: 켜진 지침 본문의 출력 언어 문장을 봅니다.
+        for (const id of on) {
+            const m = String(prompts.get(id)?.content || '').match(/\bWrite the (?:main RP prose|output) in (?:Simplified |Traditional )?(Korean|Japanese|Chinese|English)\b/);
+            if (m) return { ...empty, lang: { Korean: 'ko', Japanese: 'ja', Chinese: 'zh', English: 'en' }[m[1]] };
+        }
+        return empty;
+    }
     const langId = yr.find(id => id.startsWith('yr-output-lang_'));
     const isChoice = id => /choice|select/i.test(id) || /선택지/.test(prompts.get(id)?.name || '');
     return {

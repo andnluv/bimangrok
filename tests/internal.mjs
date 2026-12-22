@@ -1530,6 +1530,30 @@ console.log('[v0.6.12 — 호칭 방향·잘림·숨김 경계]');
     ok(a.to === 13 && b.to === 11, '숨김 끝을 장 끝에 맞춤', JSON.stringify([a.to, b.to]));
 }
 
+console.log('[v0.6.14 — 기록 보존·언어]');
+{
+    const env = makeEnv({ chatId: 'chat-RR' });
+    let fail = false;
+    env.scribe = (pid, m) => { if (fail) throw new Error('down'); return { content: JSON.stringify({ title: `Part ${m[1]}`, summary: `Events ${m[1]}-${m[2]}.`, quotes: [], state: {} }) }; };
+    const S = await boot(env, { record: { autoLimitBatches: 50 } });
+    S.scribe.profileId = 'p1';
+    await env.emit('ms'); await waitIdle();
+    const app = globalThis.__bimangrok, d = app.diary();
+    ok(d.entries.length >= 2, '기록이 둘 이상', String(d.entries.length));
+    const n = d.entries.length, target = d.entries.at(-1);
+    fail = true; await app.rerecord(target.id); await waitIdle();
+    ok(d.entries.length === n && d.entries.some(e => e.id === target.id), '다시 기록 실패: 원래 기록 유지');
+    fail = false;
+    const gap = d.entries.shift(); // 앞에 빈 구간
+    const at = target.from.i; await app.rerecord(target.id); await waitIdle();
+    ok(d.entries.some(e => e.from.i === at && e.id !== target.id) && !d.entries.some(e => e.from.i === gap.from.i), '앞에 빈 구간이 있어도 고른 장을 다시 기록', JSON.stringify(d.entries.map(e => [e.from.i, e.to.i])));
+    const { nameLike, parseSeed } = await import(R + '/src/seed.js');
+    ok(nameLike('Dr. Han') && nameLike('J. Wren') && !nameLike('She ran. Then') && !nameLike('Kai is tall.'), '줄임말 점이 든 이름');
+    ok(parseSeed('I see [a]</think>[{"src":1,"names":["Kai"]}]', [{ label: 'x' }])?.[0]?.forms[0] === 'Kai', '추론 글이 붙은 이름 답');
+    const txt = c => ({ mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order: [{ identifier: 'a', enabled: true }] }], prompts: [{ identifier: 'a', name: 'out', content: c }] } });
+    ok(readPreset(txt('Write the output in Japanese.')).lang === 'ja', '토글이 없는 프리셋의 출력 언어', JSON.stringify(readPreset(txt('Write the output in Japanese.'))));
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);
