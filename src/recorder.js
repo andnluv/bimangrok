@@ -104,17 +104,26 @@ export class Recorder {
      */
     resolve(diary) {
         const chat = this.getCtx().chat || [];
-        const byDate = new Map();
-        chat.forEach((m, i) => { if (m?.send_date && !byDate.has(m.send_date)) byDate.set(m.send_date, i); });
-        const find = ref => (chat[ref.i]?.send_date === ref.date ? ref.i : byDate.get(ref.date));
+        const byDate = new Map(); // 보낸 시각 → 번호들(예전 채팅은 분 단위라 여러 메시지가 같은 시각일 수 있음)
+        chat.forEach((m, i) => { if (m?.send_date) (byDate.get(m.send_date) || byDate.set(m.send_date, []).get(m.send_date)).push(i); });
+        // 보낸 시각이 없는 메시지는 null끼리 같은 것으로 봅니다.
+        const dateAt = i => chat[i]?.send_date ?? null;
+        const find = ref => (chat[ref.i] && dateAt(ref.i) === (ref.date ?? null) ? ref.i : byDate.get(ref.date)?.[0]);
         let newlyStale = 0;
         for (const e of diary.entries) {
+            const from0 = e.from.i, to0 = e.to.i;
             const f = find(e.from), t = find(e.to);
             let stale = false;
             if (f === undefined || t === undefined || t < f) stale = true;
             else {
                 e.from.i = f; e.to.i = t;
                 stale = this.rangeHash(chat, f, t) !== e.hash;
+            }
+            // 같은 시각이 여럿이면 길이와 원문 지문이 맞는 자리를 찾습니다.
+            if (stale) {
+                const len = to0 - from0;
+                const hit = (byDate.get(e.from.date) || []).find(i => dateAt(i + len) === (e.to.date ?? null) && this.rangeHash(chat, i, i + len) === e.hash);
+                if (hit !== undefined) { e.from.i = hit; e.to.i = hit + len; stale = false; }
             }
             if (stale && !e.stale) newlyStale++;
             e.stale = stale;
@@ -159,11 +168,11 @@ export class Recorder {
      * 다음에 기록할 한 장. 가장 앞의 빈 곳부터, 한 장 분량만큼(끝은 되도록 캐릭터 응답에서) 자릅니다.
      * @returns {Promise<null | {from:number,to:number,lines:string[],tokens:number,full:boolean}>}
      */
-    async nextBatch(diary) {
+    async nextBatch(diary, from = 0) {
         const chat = this.getCtx().chat || [], covered = this.coverage(diary), limit = this.confirmLimit(), rules = this.rules();
         const size = this.getSettings().record.batchTokens;
         let start = -1;
-        for (let i = 0; i < limit; i++) if (isStory(chat[i]) && !covered[i]) { start = i; break; }
+        for (let i = from; i < limit; i++) if (isStory(chat[i]) && !covered[i]) { start = i; break; }
         if (start < 0) return null;
         const lines = [];
         let tokens = 0, end = start, full = false;
@@ -193,7 +202,7 @@ export class Recorder {
      * @param {object} diary
      * @param {{force?:boolean, max?:number}} opt force: 장이 덜 찼어도 확정 범위 끝까지 기록
      */
-    async run(diary, { force = false, max = Infinity } = {}) {
+    async run(diary, { force = false, max = Infinity, from = 0 } = {}) {
         if (this.running) return 0;
         this.running = true;
         this.ctrl = new AbortController();
@@ -207,7 +216,7 @@ export class Recorder {
             const chatId = this.getCtx().getCurrentChatId?.();
             const signal = this.ctrl.signal;
             while (done < max && !signal.aborted) {
-                const batch = await this.nextBatch(diary);
+                const batch = await this.nextBatch(diary, from);
                 if (!batch || (!batch.full && !force)) break;
                 if (!batch.lines.length) {
                     // 이미지만 있는 메시지처럼 기록할 글이 없는 구간은 빈 기록으로 덮어 둡니다(주입하지 않음).

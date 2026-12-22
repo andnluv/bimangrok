@@ -27,6 +27,7 @@ const state = {
     settings: null, diary: null, chatId: null, loading: null, message: '',
     pending: null, backlogWarned: new Set(), staleWarned: false,
     appliedRev: null,   // 숨김 경계를 마지막으로 옮긴 때의 기억 판 번호
+    presetLang: null,   // 마지막으로 켜져 있던 프리셋 언어 토글
     injCache: null,     // { key, r } — 같은 판·같은 경계면 주입 문자열을 바이트 그대로 다시 씁니다
     qCache: null,       // { key, vec } — 검색 쿼리 벡터(같은 글이면 다시 부르지 않음, 스와이프 등)
     searchWarned: null, // 검색 오류를 알린 채팅
@@ -67,7 +68,7 @@ function announce() {
 
 const recorder = new Recorder({
     getCtx: ctx, getSettings: () => state.settings, save: saveDiary,
-    onChange: () => { if (ui.isOpen) ui.render(); }, notify,
+    onChange: () => { ui.refresh(); }, notify,
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
     // 서기에게 보내는 인연록·약속 목록은 이번 구간보다 앞선 기록만으로 접습니다.
     // (앞쪽 구간을 늦게 다시 기록할 때 뒤 이야기의 관계 단계가 앞 기록으로 새어 들어가 현재 관계를 덮어쓰지 않게)
@@ -162,7 +163,7 @@ async function updateLayers({ quiet = false } = {}) {
                 logChange(d, 'layer', `막 #${act.from.i}–#${act.to.i}`, [{ type: 'act', ref: act.id, text: act.title }]);
                 bump(d); made++;
                 await saveDiary(d).catch(() => {});
-                if (ui.isOpen) ui.render();
+                ui.refresh();
             }
             for (const group of planVolumes(d.acts, d.volumes, L)) {
                 const prev = d.volumes.filter(v => v.to.i < group[0].from.i).at(-1) || null;
@@ -179,7 +180,7 @@ async function updateLayers({ quiet = false } = {}) {
         }
         return made;
     })();
-    try { return await layerJob; } finally { layerJob = null; if (ui.isOpen) ui.render(); }
+    try { return await layerJob; } finally { layerJob = null; ui.refresh(); }
 }
 
 // ---------- Voyage 검색 ----------
@@ -354,7 +355,7 @@ async function onReceived() {
         const how = state.settings.status.policy[a.kind] === 'correct' ? '다음 생성에 정정 지시를 넣습니다' : '다음 생성에 직전값을 참고로 넣습니다';
         notify('warning', `상태창 ${KIND_KO[a.kind]}: ${k} ${a.prev}${a.kind === 'missing' ? ' (빠짐)' : ` → ${a.next}`}. ${how}. 맞는 값이면 비망록 → 상태 탭에서 [인정]을 누르세요.`);
     }
-    if (ui.isOpen) ui.render();
+    ui.refresh();
 }
 
 // ---------- 채팅 열기 ----------
@@ -403,7 +404,7 @@ function warnStale(n) {
 async function refreshPending() {
     if (!state.diary) return;
     try { state.pending = await recorder.pending(state.diary); } catch { state.pending = null; }
-    if (ui.isOpen) ui.render();
+    ui.refresh();
 }
 
 // ---------- 메시지 변화 ----------
@@ -428,13 +429,13 @@ async function autoRecord() {
     const p = await recorder.pending(state.diary);
     state.pending = p;
     const size = state.settings.record.batchTokens;
-    if (p.tokens < size) { if (ui.isOpen) ui.render(); return; }
+    if (p.tokens < size) { ui.refresh(); return; }
     if (p.tokens > size * state.settings.record.autoLimitBatches) {
         if (!state.backlogWarned.has(state.chatId)) {
             state.backlogWarned.add(state.chatId);
             notify('info', `아직 기록 안 된 원문이 약 ${p.tokens.toLocaleString()}토큰입니다. 요술봉 → 비망록 → [밀린 기록 모두]로 시작하세요. 자동 기록은 이 양이 줄면 다시 움직입니다.`);
         }
-        if (ui.isOpen) ui.render();
+        ui.refresh();
         return;
     }
     const n = await recorder.run(state.diary, { force: false });
@@ -516,7 +517,7 @@ function reconcileHidden({ dry = false, force = false } = {}) {
     return job;
 }
 let reconcileTimer = null;
-const reconcileSoon = (force = false) => { clearTimeout(reconcileTimer); reconcileTimer = setTimeout(() => reconcileHidden({ force }).then(() => ui.isOpen && ui.render()).catch(e => notify('error', '숨김 정리 오류', e?.message || e)), 600); };
+const reconcileSoon = (force = false) => { clearTimeout(reconcileTimer); reconcileTimer = setTimeout(() => reconcileHidden({ force }).then(() => ui.refresh()).catch(e => notify('error', '숨김 정리 오류', e?.message || e)), 600); };
 
 async function onGenerationStarted(type, _opts, dryRun) {
     if (dryRun || type === 'quiet' || !state.settings?.enabled) return;
@@ -528,8 +529,11 @@ async function onGenerationStarted(type, _opts, dryRun) {
 // 매 턴 바뀌는 글자(턴 번호, 상대 시간, 언어 재판정 등)가 끼지 않게 — 프롬프트 캐시가 깨지지 않습니다.
 async function buildInjection(boundary, { peek = false } = {}) {
     const c = ctx(), s = state.settings, d = state.diary;
-    const slow = !!readPreset(c).slowEvents;
-    const key = JSON.stringify([d.id, d.rev || 0, boundary, s.inject, s.keep.tokens, s.bonds, s.layers, s.plot, slow, c.name1 || '', namesKey(), personaHash()]);
+    const preset = readPreset(c), slow = !!preset.slowEvents;
+    // 프리셋 언어 토글을 바꾼 것은 사용자가 직접 한 변경이라 머리말도 바로 다시 만듭니다(유저 입력 언어 재판정은 넣지 않음).
+    // 토글을 모두 끈 경우는 다음에 블록을 다시 만들 때까지 그대로 둡니다.
+    if (preset.lang) state.presetLang = preset.lang;
+    const key = JSON.stringify([d.id, d.rev || 0, state.presetLang, boundary, s.inject, s.keep.tokens, s.bonds, s.layers, s.plot, slow, c.name1 || '', namesKey(), personaHash()]);
     if (state.injCache?.key === key) return { ...state.injCache.r, cached: true };
     const sp = await storyPlan({ entries: d.entries, boundary, settings: s, count, acts: d.acts || [], volumes: d.volumes || [] });
     // 약속·복선과 달라진 점은 ① 덩어리 끝에(기억 판이 바뀔 때만 바뀜). 숨긴 원문이 없어도 넣습니다.
@@ -670,10 +674,16 @@ const app = {
     },
     rerecord: async id => {
         if (!state.diary || recorder.running) return;
-        state.diary.entries = state.diary.entries.filter(x => x.id !== id); bump(state.diary);
-        ui.render();
-        const n = await recorder.run(state.diary, { force: true, max: 1 });
+        const d = state.diary, old = d.entries.find(x => x.id === id);
+        if (!old) return;
+        d.entries = d.entries.filter(x => x !== old); bump(d);
+        ui.refresh();
+        const n = await recorder.run(d, { force: true, max: 1, from: old.from.i });
         if (n) await afterRecord();
+        else if (!d.entries.some(e => e.from.i <= old.to.i && e.to.i >= old.from.i)) {
+            // 호출 실패·중지면 원래 기록을 되돌립니다(기록을 잃지 않게).
+            d.entries.push(old); d.entries.sort((a, b) => a.from.i - b.from.i); bump(d); ui.refresh();
+        }
         refreshPending(); reconcileSoon();
     },
     preview: async () => {
@@ -896,7 +906,7 @@ async function translateMissing(texts, { retry = false } = {}) {
         return done;
     })();
     trJob = job;
-    try { return await job; } finally { trJob = null; if (ui.isOpen) ui.render(); ui.refreshRecap?.(); }
+    try { return await job; } finally { trJob = null; ui.refresh(); ui.refreshRecap?.(); }
 }
 const tr = t => (t ? koOf(state.diary, t) ?? t : t);
 
@@ -987,7 +997,7 @@ Object.assign(app, {
             d.journals[String(name).normalize('NFKC').trim().toLowerCase()] = { name, text: value, upTo: b.last, at: Date.now() };
             await saveDiary(d).catch(() => {});
         } catch (e) { notify('error', e?.message || '일기 쓰기 실패', e?.detail); }
-        finally { app.journalBusy.delete(name); ui.render(); }
+        finally { app.journalBusy.delete(name); ui.refresh(); }
     },
 });
 
