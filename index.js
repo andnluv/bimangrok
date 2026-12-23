@@ -72,7 +72,7 @@ const recorder = new Recorder({
     // 서기에게 보내는 인연록·약속 목록은 이번 구간보다 앞선 기록만으로 접습니다.
     // (앞쪽 구간을 늦게 다시 기록할 때 뒤 이야기의 관계 단계가 앞 기록으로 새어 들어가 현재 관계를 덮어쓰지 않게)
     getRoster: (batch) => ({
-        roster: state.diary ? [personaRoster(), rosterText(names())].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
+        roster: state.diary ? [personaRoster(), rosterText(names(), { text: (batch?.lines || []).join('\n') })].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
         userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(builtBefore(batch?.from)) : '',
         askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlotBefore(batch?.from)) : '',
     }),
@@ -86,6 +86,63 @@ const recorder = new Recorder({
     },
 });
 const names = () => (state.diary.names ||= emptyNames());
+
+// ---------- 카드·로어북 이름 가져오기: 서기에게 묻는 단계 ----------
+const SEED_PARALLEL = 3; // 연결 프로필로 함께 보내는 요청 수. generateRaw는 지금 쓰는 연결을 그대로 써서 하나씩만 보냅니다.
+const seedParallel = () => (state.settings.scribe.profileId ? SEED_PARALLEL : 1);
+let seedJob = null; // { d, lines, parts: [{ src, state: 'wait'|'run'|'done'|'fail' }], people, added, error, ctrl, run }
+const seedJobHere = () => (seedJob && seedJob.d === state.diary ? seedJob : null);
+function dropSeedJob() { seedJob?.ctrl?.abort(); seedJob = null; }
+
+/**
+ * 끝나지 않은 묶음(처음·중지·실패)을 서기에게 보냅니다. 답이 올 때마다 제안을 넣고 저장합니다.
+ * 묶음 하나가 실패해도 나머지는 계속하고, 채팅이 바뀌면 남은 답은 버립니다.
+ */
+function runSeedJob(j) {
+    if (j.run) return j.run;
+    const { d } = j;
+    const settings = { ...state.settings, scribe: { ...state.settings.scribe } }; // 도중에 연결을 바꿔도 이번 실행은 처음 고른 연결로
+    const workers = seedParallel();
+    const { signal } = (j.ctrl = new AbortController());
+    const queue = j.parts.filter(p => p.state !== 'done');
+    for (const p of queue) p.state = 'wait';
+    j.error = null;
+    let log = null, logged = 0, saving = null;
+    const work = async () => {
+        while (queue.length && !signal.aborted && state.diary === d) {
+            const p = queue.shift();
+            p.state = 'run';
+            try {
+                const { value } = await askScribe(ctx(), settings, { system: SEED_SYSTEM, user: `${buildSeedPrompt(p.src, j.lines)}\n\n[Task]\nList the people.`, parse: t => parseSeed(t, p.src), maxTokens: Math.max(settings.scribe.maxTokens, 2000), what: '이름 찾기' }, signal);
+                if (state.diary !== d) return;
+                p.state = 'done';
+                j.people += value.length;
+                const n = addSeedGroups(names(), value, langOf);
+                if (n) {
+                    j.added += n; logged += n;
+                    log ||= logChange(d, 'names', '서기에게 물어 이름 가져오기', [{ type: 'names', ref: 'seed', text: '' }]);
+                    log.items[0].text = `${logged}개`;
+                }
+                if (value.length) saving = saveDiary(d).catch(() => {});
+            } catch (e) {
+                if (signal.aborted || e?.kind === 'aborted') p.state = 'wait';
+                else { p.state = 'fail'; j.error = e; }
+            }
+            ui.seedTick();
+        }
+    };
+    j.run = (async () => {
+        await Promise.all(Array.from({ length: Math.min(workers, queue.length) }, work));
+        await saving;
+        j.run = null; j.ctrl = null;
+        if (state.diary !== d) return;
+        const failed = j.parts.filter(p => p.state === 'fail').length;
+        if (failed) notify('error', `이름 찾기 요청 ${failed}개가 실패했습니다. 찾은 이름은 저장했고, 이름 탭에서 다시 시도할 수 있습니다.`, [j.error?.message, j.error?.detail].filter(Boolean).join(' — '));
+        ui.refresh();
+    })();
+    ui.refresh();
+    return j.run;
+}
 
 // ---------- B. 인연록 ----------
 const overlay = () => (state.diary.bonds ||= emptyBonds());
@@ -363,6 +420,7 @@ async function loadChat() {
     clearPrompts(c);
     recorder.stop();
     ui.closeRecap?.();
+    dropSeedJob();
     state.diary = null; state.pending = null; state.staleWarned = false; state.appliedRev = null; state.injCache = null; builtCache = null; plotCache = null; state.qCache = null; state.lastRecall = null; state.lastOffstage = null;
     state.chatId = c.getCurrentChatId?.() || null;
     state.message = '';
@@ -760,29 +818,38 @@ Object.assign(app, {
     },
     /**
      * 카드·로어북·채팅 정보의 앞 몇 줄에서 인물 이름을 찾아 제안합니다.
-     * 1단계는 모델 없이, 2단계(설정에서 켰거나 ai:true)는 못 찾은 항목만 서기에게.
+     * 1단계는 모델 없이 바로 저장합니다. ai면 못 찾은 항목을 서기에게 보낼 묶음으로 나누고, start면 바로 보냅니다
+     * (창에서는 start를 끄고 요청 수를 먼저 보여 준 뒤 seedStart로 시작).
      * @returns {Promise<{sources:number, found:number, added:number, missed:number, ai:number}|null>}
      */
-    seedNames: async ({ ai = state.settings.names.seedAI } = {}) => {
-        if (!state.diary) return null;
+    seedNames: async ({ ai = state.settings.names.seedAI, start = true } = {}) => {
+        if (!state.diary || seedJobHere()?.run) return null;
         const d = state.diary, L = state.settings.names.seedLines;
         const { sources } = await gatherSources(ctx());
         const { groups, missed } = scanAll(sources, L);
-        let aiGroups = [];
-        if (ai && missed.length) {
-            for (const part of chunkSources(missed, L)) {
-                try {
-                    const { value } = await askScribe(ctx(), state.settings, { system: SEED_SYSTEM, user: `${buildSeedPrompt(part, L)}\n\n[Task]\nList the people.`, parse: t => parseSeed(t, part), maxTokens: Math.max(state.settings.scribe.maxTokens, 2000), what: '이름 찾기' });
-                    aiGroups.push(...value);
-                } catch (e) { notify('error', e?.message || String(e), e?.detail); break; }
-            }
-        }
         if (state.diary !== d) return null;
-        const added = addSeedGroups(names(), [...groups, ...aiGroups], langOf);
+        const added = addSeedGroups(names(), groups, langOf);
         if (added) { logChange(d, 'names', '카드·로어북에서 이름 가져오기', [{ type: 'names', ref: 'seed', text: `${added}개` }]); await saveDiary(d).catch(() => {}); }
+        if (state.diary !== d) return null;
+        const job = ai && missed.length ? { d, lines: L, parts: chunkSources(missed, L).map(src => ({ src, state: 'wait' })), people: 0, added: 0, error: null, ctrl: null, run: null } : null;
+        seedJob = job;
+        if (job && start) await runSeedJob(job);
+        if (state.diary !== d) return null;
         ui.render();
-        return { sources: sources.length, found: groups.length, added, missed: missed.length, ai: aiGroups.length };
+        return { sources: sources.length, found: groups.length, added: added + (job?.added || 0), missed: missed.length, ai: job?.people || 0 };
     },
+    /** 서기에게 묻는 단계의 지금 상태(없으면 null) */
+    seedState: () => {
+        const j = seedJobHere();
+        if (!j) return null;
+        const count = s => j.parts.filter(p => p.state === s).length;
+        const done = count('done'), failed = count('fail');
+        return { running: !!j.run, stopping: !!j.ctrl?.signal.aborted, total: j.parts.length, done, failed, left: j.parts.length - done - failed, items: j.parts.reduce((n, p) => n + p.src.length, 0), parallel: seedParallel(), people: j.people, added: j.added, error: j.error?.message || '' };
+    },
+    /** 시작·이어서·다시 시도: 끝나지 않은 묶음만 보냅니다. */
+    seedStart: async () => { const j = seedJobHere(); if (j) await runSeedJob(j); },
+    seedStop: () => { seedJobHere()?.ctrl?.abort(); ui.seedTick(); },
+    seedClose: () => { if (!seedJobHere()?.run) seedJob = null; ui.render(); },
     ignoreName: async id => { ignore(names(), id); await saveDiary(state.diary).catch(() => {}); ui.render(); },
     saveName: async entry => {
         const e = cleanEntry(entry);

@@ -1638,6 +1638,124 @@ console.log('[v0.6.15 — 줄거리 예산]');
     ok(Ly.unitLine({ level: 'act', no: 1, item: { from: { i: 0 }, to: { i: 9 }, title: 'X', summary: 'First sentence of the older record. Second.' } }).endsWith('First sentence of the older record.'), '한 줄 줄거리가 없으면 첫 문장');
 }
 
+console.log('[v0.6.16 — 이름 가져오기: 표시 넓히기]');
+{
+    const Sd = await import(R + '/src/seed.js');
+    const nm = l => Sd.readLine(l)?.names?.join('|') ?? null;
+    ok(nm('True Name: Orla Fenwick - The keeper of the north gate') === 'Orla Fenwick' && nm('真名：白露') === '白露' && nm('- **진명**: 서린') === '서린', 'True Name·真名·진명', nm('- **진명**: 서린'));
+    ok(nm('True Name - Orla - The keeper of the "North Gate."') === 'Orla' && nm('True Name — Tamsin of Greyfell') === 'Tamsin of Greyfell' && nm('真名 — 白露 — 北の守り手') === '白露' && nm('이름 - 서린 - 북문의 문지기') === '서린', '쌍점 대신 줄표');
+    const plain = ['Name - a mark of belonging', 'Name - Orla walked home', 'True Name - unknown to everyone', 'True Name Discernment empowers rulers', 'Name-calling is a primitive curse', '이름 - 부르면 죽는다', '이름 - 아는 사람이 없다', '진명 - 불명', '真名 - 隠された名', 'Name - Class - Level', 'Title - Orla - Keeper'].filter(l => nm(l));
+    ok(!plain.length, '줄표가 든 문장·표 머리는 이름이 아님', plain.map(l => `${l} → ${nm(l)}`).join(' / '));
+    ok(nm('True Name: Rowan the Bold - A wandering knight') === 'Rowan the Bold' && nm('Name: Rowan is the bold one') === '', '별호가 붙은 이름은 받고 문장은 거름', nm('Name: Rowan is the bold one'));
+    ok(['Name: Unknown', 'True Name: N/A', '진명: 불명', '이름: 없음', 'True Name: Unknown (rumored)'].every(l => nm(l) === ''), '이름이 없다는 말은 이름이 아님');
+    ok(nm('Name: Orlais (also called Orla)') === 'Orlais|Orla', 'also called');
+    ok(Sd.parseSeed('[{"src":1,"names":["Rowan the Bold"]}]', [{ label: 'x' }])[0]?.forms[0] === 'Rowan the Bold', '서기 답의 별호 이름');
+    const r = Sd.scanAll([{ label: 'a', text: '<orla>\nClass: Guard\nTrue Name: Orla - Keeper' }, { label: 'b', text: 'Class: Guard\nTrue Name: Unknown' }], 5);
+    ok(r.groups.length === 1 && r.missed.length === 1 && r.missed[0].label === 'b', '이름이 없다고 적힌 항목은 서기 몫으로', JSON.stringify(r));
+}
+
+console.log('[v0.6.16 — 제안·명부에서 이름이 사라지지 않음]');
+{
+    const N = await import(R + '/src/names.js');
+    const n = N.emptyNames();
+    ok(N.addSeedGroups(n, [...Array(350)].map((_, k) => ({ forms: [`Seed${k}`], kw: [], src: ['x'] }))) === 350 && n.pending.length === 350 && n.pending[0].name === 'Seed0', '가져온 제안은 300개를 넘어도 그대로');
+    N.addProposals(n, [...Array(230)].map((_, k) => ({ name: `Told${k}`, kind: 'person' })), 'e1');
+    ok(n.pending.filter(p => p.seed).length === 350 && N.proposalCount(n) === 200 && n.dropped === 30 && !n.pending.some(p => p.name === 'Told29') && n.pending.some(p => p.name === 'Told30'), '서기 제안이 밀려도 가져온 제안은 남고 뺀 수를 셈', JSON.stringify([n.pending.length, n.dropped]));
+    const E = (canon, variants = [], forms = {}) => ({ id: canon, canon, kind: 'person', forms, variants });
+    const list = [...Array(120)].map((_, k) => E(`Filler${k}`));
+    list.push(E('Orla Fenwick'), E('白鳳', ['백봉']), E('Ann'), E('Tamsin', ['Tam']), E('서린 하트'));
+    const rows = N.rosterText({ list }, { text: '#3 Orla: "Tam, wait." 백봉이 돌아봤다. They planned it. 서린은 웃었다.' }).split('\n');
+    ok(rows.length === 80 && rows[0].startsWith('白鳳') && rows[1].startsWith('Tamsin'), '구간에 표기가 나온 이름을 먼저', rows.slice(0, 5).join(' / '));
+    ok(rows.includes('Orla Fenwick') && rows.includes('서린 하트') && !rows.includes('Ann') && rows.includes('Filler0'), '이름 일부도 찾고 낱말 속 글자는 무시·남는 자리는 앞쪽부터');
+    ok(N.rosterText({ list }, { text: '白凤来了' }).startsWith('白鳳'), '번체·간체 차이 무시');
+    ok(N.rosterText({ list }, { text: list.slice(0, 100).map(e => e.canon).join(' ') }).split('\n').length === 100, '구간에 나온 이름은 80명을 넘어도 모두');
+    const few = list.slice(100, 110);
+    ok(N.rosterText({ list: few }, { text: 'Filler109' }) === few.map(e => e.canon).join('\n'), '80명 이하면 순서 그대로');
+}
+
+console.log('[v0.6.16 — 서기에게 묻기: 함께 보내기·중지·다시 시도]');
+{
+    const lore = n => ({ entries: Object.fromEntries([...Array(n)].map((_, k) => [k, { key: [], comment: `${k}. note`, content: `note ${k} ${'x'.repeat(2900)}` }])) });
+    const setup = async ({ n = 14, profile = 'p1' } = {}) => {
+        const env = makeEnv({ n: 4 });
+        env.ctx.characters = [{ name: 'Orla', avatar: 'o.png', description: 'Name: Orla', data: { extensions: { world: 'W' } } }];
+        env.ctx.loadWorldInfo = async () => lore(n);
+        const S = await boot(env, {});
+        S.scribe.profileId = profile;
+        const live = { now: 0, max: 0, sent: [], hold: null, fail: () => false };
+        const answer = async (user, signal) => {
+            const ids = [...user.matchAll(/note (\d+) x/g)].map(m => +m[1]);
+            live.sent.push(ids); live.now++; live.max = Math.max(live.max, live.now);
+            try {
+                await new Promise((res, rej) => { signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true }); (live.hold || sleep(5)).then(res); });
+                if (live.fail(ids)) throw new Error('down');
+                return JSON.stringify(ids.map((id, k) => ({ src: k + 1, names: [`Person${id}`] })));
+            } finally { live.now--; }
+        };
+        env.ctx.ConnectionManagerRequestService.sendRequest = async (pid, msgs, max, custom) => ({ content: await answer(msgs[1].content, custom.signal) });
+        env.ctx.generateRaw = async ({ prompt }) => answer(prompt);
+        return { env, S, live, app: globalThis.__bimangrok, people: () => (env.diary()?.names.pending || []).filter(p => p.seed === 'ai').length };
+    };
+    {
+        const { app, live, people, env } = await setup();
+        const r = await app.seedNames({ ai: true, start: false });
+        let s = app.seedState();
+        ok(r.missed === 14 && s.total === 7 && s.items === 14 && s.parallel === 3 && !s.running && live.sent.length === 0, '시작 전에 항목·요청 수만 보여 줌', JSON.stringify(s));
+        ok(env.diary().names.pending.some(p => p.name === 'Orla'), '모델 없이 찾은 이름은 먼저 저장');
+        await app.seedStart(); s = app.seedState();
+        ok(live.max === 3 && live.sent.length === 7 && s.done === 7 && people() === 14 && s.added === 14, '프로필이면 3개씩 함께', JSON.stringify([live.max, s]));
+        ok(env.diary().changes.filter(c => c.label.startsWith('서기에게 물어')).length === 1 && env.diary().changes.at(-1).items[0].text === '14개', '변경 기록은 한 줄');
+        await app.seedStart();
+        ok(live.sent.length === 7, '끝난 묶음은 다시 보내지 않음');
+    }
+    {
+        const { app, live } = await setup({ profile: '' });
+        await app.seedNames({ ai: true, start: false });
+        ok(app.seedState().parallel === 1, '프로필이 없으면 하나씩이라고 알림');
+        await app.seedStart();
+        ok(live.max === 1 && live.sent.length === 7, '프로필이 없으면 하나씩', String(live.max));
+    }
+    {
+        // 실패한 묶음만 다시
+        const { app, live, people, env } = await setup();
+        let down = true;
+        live.fail = ids => down && (ids.includes(0) || ids.includes(6));
+        await app.seedNames({ ai: true });
+        let s = app.seedState();
+        ok(s.failed === 2 && s.done === 5 && live.sent.length === 7 && people() === 10, '실패해도 나머지는 계속·저장', JSON.stringify(s));
+        ok(env.toasts.filter(([t]) => t === 'error').length === 1, '실패 알림은 한 번');
+        down = false; await app.seedStart(); s = app.seedState();
+        ok(live.sent.length === 9 && s.failed === 0 && s.done === 7 && people() === 14, '실패한 묶음만 다시 보냄', JSON.stringify([live.sent.length, s]));
+    }
+    {
+        // 중지 → 이어서
+        const { app, live, people } = await setup();
+        await app.seedNames({ ai: true, start: false });
+        const run = app.seedStart();
+        while (app.seedState().done < 2) await sleep(2);
+        live.hold = new Promise(() => {});
+        while (live.now < 3) await sleep(2);
+        ok(app.seedState().running && await app.seedNames({ ai: false }) === null, '도는 동안 다시 가져오기는 막음');
+        await sleep(20);
+        const kept = app.seedState().done;
+        app.seedStop(); await run;
+        let s = app.seedState();
+        ok(!s.running && s.failed === 0 && s.left === 7 - kept && people() === kept * 2, '중지해도 그때까지의 결과는 남음', JSON.stringify(s));
+        live.hold = null; await app.seedStart(); s = app.seedState();
+        ok(s.done === 7 && people() === 14, '이어서 보내기', JSON.stringify(s));
+    }
+    {
+        // 채팅이 바뀌면 이전 답을 새 채팅에 넣지 않음
+        const { app, live, env } = await setup({ profile: '' });
+        await app.seedNames({ ai: true, start: false });
+        let open; live.hold = new Promise(r => { open = r; });
+        const run = app.seedStart(); await sleep(10);
+        env.ctx.chatMetadata = {}; env.chatId = 'chat-B'; await env.emit('cc'); await sleep(30);
+        open(); await run; await sleep(30);
+        ok(app.seedState() === null && live.sent.length === 1 && app.names().pending.length === 0, '채팅이 바뀌면 멈추고 새 채팅에 넣지 않음', JSON.stringify([live.sent.length, app.names().pending.length]));
+    }
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

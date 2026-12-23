@@ -157,3 +157,6 @@ textarea.bmr-input { resize: vertical; font-family: ui-monospace, SFMono-Regular
 /* v0.6 변경 기록 */
 .bmr-change { margin-top: 6px; }
 .bmr-change > summary, details.bmr-card > summary { cursor: pointer; }
+
+/* 이름 가져오기: 서기에게 묻는 단계 */
+.bmr-actions.bmr-seed { margin-top: 0; }
