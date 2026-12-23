@@ -939,8 +939,13 @@ export class DiaryWindow {
         if (d.status !== undefined) wrap.append(this.block('상태창 연속성', d.status, d.statusTokens, `깊이 ${d.statusDepth} · 매 턴 바뀔 수 있는 작은 블록`, d.header));
         const lv = sp.levels || {};
         if (d.head) wrap.append(this.block('이전 채팅 · 페르소나', d.head, d.headTokens, '① 덩어리 맨 앞 · 인계·페르소나를 바꿀 때만 바뀜', d.header));
-        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `${[lv.volume ? `권 ${lv.volume}` : '', lv.act ? `막 ${lv.act}` : '', `장 ${lv.entry ?? sp.storyEntries}`].filter(Boolean).join(' · ')}${sp.omitted ? ` · 예산 밖 ${sp.omitted}개 생략` : ''} · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+        wrap.append(this.block('① 장면 요약', sp.story, sp.storyTokens, `${[lv.volume ? `권 ${lv.volume}` : '', lv.act ? `막 ${lv.act}` : '', `장 ${lv.entry ?? sp.storyEntries}`].filter(Boolean).join(' · ')}${sp.brief?.length ? ` · 한 줄로 줄임 ${sp.brief.length}개` : ''}${sp.omitted ? ` · 예산 밖 ${sp.omitted}개 생략` : ''} · 깊이 ${d.depth} (남는 원문 바로 위)`, d.header));
+        const budget = this.app.settings().inject.storyBudget;
+        if (sp.brief?.length) wrap.append(h('p', { class: 'bmr-note' }, `① 최대 토큰(${fmt(budget)})을 넘어 ${sp.brief.map(x => `#${x.from}–#${x.to}`).join(', ')}은 한 줄 줄거리로 줄여 넣습니다.`));
+        if (sp.omitted) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, `한 줄로 줄여도 ① 최대 토큰(${fmt(budget)})을 넘어 #${sp.omittedRange.from}–#${sp.omittedRange.to}의 줄거리는 들어가지 않습니다. 설정에서 ① 최대 토큰을 늘리면 들어갑니다.`));
         if (d.bp) wrap.append(this.block('② 인연록', d.bp.text, d.bp.tokens, `상대 ${d.bp.present.join(', ') || '없음'} · ① 바로 아래 같은 덩어리`, d.header));
+        if (d.bp?.dropped?.length) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, `② 최대 토큰(${fmt(this.app.settings().bonds.budget)})을 넘어 ${d.bp.dropped.join(', ')}의 인연록은 들어가지 않습니다.`));
+        if (d.bp?.over) wrap.append(h('p', { class: 'bmr-note bmr-warn' }, `못박기만으로 ② 최대 토큰(${fmt(this.app.settings().bonds.budget)})을 넘습니다. 못박기는 빼지 않으므로 줄이거나 토큰을 늘려 주세요.`));
         if (d.offstage && this.app.settings().bonds.mentioned.enabled) wrap.append(this.block('②\' 장면 밖 인물', d.offstage.text, d.offstage.tokens, `${d.offstage.names.length ? d.offstage.names.join(', ') : '최근 메시지에 나온 장면 밖 상대 없음'} · 깊이 ${this.app.settings().inject.sceneDepth} · 매 턴 바뀔 수 있음`, d.header));
         if (d.plot !== undefined) wrap.append(this.block('약속·복선 · 달라진 점', d.plot, d.plotTokens, '① 덩어리 끝 · 기억 판이 바뀔 때만 바뀜', d.header));
         const rc = d.recall, ss = this.app.settings().search;
@@ -1085,7 +1090,7 @@ export class DiaryWindow {
                 check(s.bonds.enabled, '인연록 켜기 (서기가 관계 변화·관계선·장면의 일시 상태를 함께 기록)', v => { s.bonds.enabled = v; }),
                 check(s.bonds.inject, '② 장면에 있는 상대의 인연록 넣기 (① 바로 아래)', v => { s.bonds.inject = v; }),
                 check(s.bonds.filterKnowledge, '인지 범위 거르기 (아는 사람이 장면에 없으면 그 항목은 넣지 않음)', v => { s.bonds.filterKnowledge = v; }),
-                field('상대마다 항목 수', numInput(s.bonds.itemsPerBond, v => { s.bonds.itemsPerBond = Number(v) || 12; }, { min: 1, max: 60 })),
+                field('상대마다 항목 수', numInput(s.bonds.itemsPerBond, v => { s.bonds.itemsPerBond = Number(v) || 12; }, { min: 1, max: 60 }), '숨긴 구간의 항목을 먼저 넣습니다. 원문이 아직 보이는 구간에서는 처음·약속·비밀만 몇 개 넣습니다.'),
                 field('최근 장면 이력 개수', numInput(s.bonds.sceneHistory, v => { s.bonds.sceneHistory = Math.max(0, Number(v) || 0); }, { min: 0, max: 10 }),
                     '관계별로 최근 친밀한 장면의 행위·자세를 이만큼 넣어 같은 것을 되풀이하지 않게 합니다. 0이면 넣지 않습니다.'),
                 check(s.bonds.mentioned.enabled, '②\' 장면 밖 인물도 요약으로 넣기 (최근 메시지에 이름이 나온 상대 — 관계 단계·호칭·못박기·항목 몇 개)', v => { s.bonds.mentioned.enabled = v; }),

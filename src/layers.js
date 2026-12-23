@@ -4,6 +4,7 @@
 // 막·권은 diary.acts / diary.volumes에 따로 저장하고, 묶은 장(막)의 지문(src)이 바뀌면 낡음으로 보고 다시 만듭니다.
 import { hash } from './clean.js';
 import { stripThinking } from './scribe.js';
+import { logline } from './reading.js';
 
 const norm = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const live = e => e && !e.empty && !e.stale;
@@ -158,10 +159,11 @@ export function overlapActs(acts, entries, frontier) {
 export function storyUnits({ entries, acts = [], volumes = [], boundary, recentEntries = 4, recentActs = 2 }) {
     const pool = entries.filter(e => live(e) && e.from.i <= boundary).sort((a, b) => a.from.i - b.from.i);
     const inPool = new Set(pool.map(e => e.id));
-    const detailed = new Set(pool.slice(-recentEntries).map(e => e.id));
+    const tail = (list, n) => (n > 0 ? list.slice(-n) : []); // slice(-0)은 전체를 돌려주므로 0을 따로 봅니다
+    const detailed = new Set(tail(pool, recentEntries).map(e => e.id));
     const actsOk = acts.filter(a => !a.stale && a.entryIds.every(id => inPool.has(id)) && !a.entryIds.some(id => detailed.has(id)));
     const actNo = new Map(acts.filter(a => !a.stale).sort((a, b) => a.from.i - b.from.i).map((a, k) => [a.id, k + 1]));
-    const keepActs = new Set(actsOk.slice(-recentActs).map(a => a.id));
+    const keepActs = new Set(tail(actsOk, recentActs).map(a => a.id));
     const okIds = new Set(actsOk.map(a => a.id));
     const volsOk = volumes.filter(v => !v.stale && v.actIds.every(id => okIds.has(id) && !keepActs.has(id)));
     const volNo = new Map(volumes.filter(v => !v.stale).sort((a, b) => a.from.i - b.from.i).map((v, k) => [v.id, k + 1]));
@@ -173,11 +175,13 @@ export function storyUnits({ entries, acts = [], volumes = [], boundary, recentE
     return units.sort((a, b) => a.item.from.i - b.item.from.i);
 }
 
+const unitHead = ({ level, no, item: x }) => `### ${level === 'volume' ? `Volume ${no} · ` : level === 'act' ? `Act ${no} · ` : ''}#${x.from.i}–#${x.to.i} · ${x.title}`;
 export function unitBlock(u) {
     const x = u.item, q = (x.quotes || []).length ? `\nRemembered lines: ${x.quotes.join(' / ')}` : '';
-    const tag = u.level === 'volume' ? `Volume ${u.no} · ` : u.level === 'act' ? `Act ${u.no} · ` : '';
-    return `### ${tag}#${x.from.i}–#${x.to.i} · ${x.title}\n${x.summary}${q}`;
+    return `${unitHead(u)}\n${x.summary}${q}`;
 }
+/** 한 줄로 줄인 단위 — 한 줄 줄거리, 없으면(예전 기록·가져온 막) 요약의 첫 문장. */
+export const unitLine = u => `${unitHead(u)}\n${logline(u.item)}`;
 
 // ---------- 회차 목록(막으로 묶기) ----------
 /**

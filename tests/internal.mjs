@@ -284,7 +284,7 @@ console.log('[S10 빈 메시지·예산]');
     await env.emit('ms'); await waitIdle();
     S.keep.tokens = 1500; await env.gen();
     const v = env.prompts.bimangrok_story?.v || '';
-    ok(v.includes('older records omitted'), '예산 넘으면 오래된 기록 생략', v.slice(0, 80));
+    ok(v.includes('shortened to one line') && !v.includes('older records omitted') && v.includes('#0–'), '예산 넘으면 오래된 기록부터 한 줄로 줄이고 앞 이야기는 남김', v.slice(0, 300));
 }
 
 console.log('[S11 큰 채팅 성능]');
@@ -509,7 +509,7 @@ console.log('[v0.3 인연록 — 순수 함수]');
     const set = { bonds: { itemsPerBond: 12, filterKnowledge: true } };
     b = Bd.buildBonds({ entries: [e1, e2], resolve, userName: '연화' });
     let txt = Bd.bondsText({ built: b, present: ['瑞之', '程遠'], userName: '연화', settings: set });
-    ok(txt.includes('secret heir (程遠, 연화 do NOT know this)') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
+    ok(txt.includes('secret heir (程遠 does NOT know this; recorded as known to: ') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
     ok(txt.includes('## Between them') && txt.includes('程遠 → 瑞之: jealous of'), '관계선은 둘 다 있을 때');
     ok(txt.includes('Recent intimate scenes'), '장면 이력 주입');
     const kOnly = Bd.buildBonds({ entries: [mk('k', 0, 1, pr2(JSON.stringify({ title: 'k', summary: 'k', bonds: [{ with: '程遠', facts: [{ kind: 'secret', text: 'Zhang knows of the plot', known_by: ['노숙'] }] }] })))], resolve });
@@ -1552,6 +1552,90 @@ console.log('[v0.6.14 — 기록 보존·언어]');
     ok(parseSeed('I see [a]</think>[{"src":1,"names":["Kai"]}]', [{ label: 'x' }])?.[0]?.forms[0] === 'Kai', '추론 글이 붙은 이름 답');
     const txt = c => ({ mainApi: 'openai', chatCompletionSettings: { prompt_order: [{ character_id: 100001, order: [{ identifier: 'a', enabled: true }] }], prompts: [{ identifier: 'a', name: 'out', content: c }] } });
     ok(readPreset(txt('Write the output in Japanese.')).lang === 'ja', '토글이 없는 프리셋의 출력 언어', JSON.stringify(readPreset(txt('Write the output in Japanese.'))));
+}
+
+console.log('[v0.6.15 — 인연 항목 고르기]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const it = (i, kind = 'fact') => ({ i, kind, id: `${kind}${i}`, text: `${kind} ${i}` });
+    const ids = l => l.map(x => x.id).join();
+    const many = [...Array(40)].map((_, k) => it(k, k % 4 === 0 ? 'promise' : k === 9 ? 'gift' : 'fact'));
+    ok(ids(Bd.selectItems(many, 12, null)) === ids(many.slice(-12)), '숨긴 원문이 없으면 최근 것부터(전과 같음)');
+    const a = Bd.selectItems(many, 12, 29);
+    ok(a.length === 12 && a.filter(x => x.i > 29).length === 2 && a.filter(x => x.i > 29).every(x => x.kind === 'promise'), '보이는 구간은 중요한 것만 조금', ids(a));
+    ok(a.some(x => x.i === 0) && a.some(x => x.kind === 'gift') && a.some(x => x.i === 29), '처음 약속·선물·숨긴 구간의 최근 것', ids(a));
+    ok(a.every((x, k) => !k || a[k - 1].i < x.i), '시간 순서 유지', ids(a));
+    ok(ids(a) === ids(Bd.selectItems(many, 12, 29)), '같은 입력이면 같은 결과(캐시)');
+    const few = Bd.selectItems(many, 12, 3);
+    ok(few.length === 12 && [0, 1, 2, 3].every(i => few.some(x => x.i === i)) && few.some(x => x.i === 39), '숨긴 것이 적으면 다 넣고 남는 자리에 최근 것', ids(few));
+    ok(Bd.selectItems([it(-1, 'secret'), ...many], 12, 29).some(x => x.i === -1), '인계받은 항목도 후보');
+    ok(Bd.selectItems(many, 1, 29).length === 1 && Bd.selectItems(many, 0, 29).length === 0 && Bd.selectItems(many, 3, 29).length === 3, '작은 개수');
+    ok(Bd.selectItems(many, 12, 99).length === 12 && Bd.selectItems(many.map(x => ({ ...x, kind: 'fact' })), 12, 29).every(x => x.i <= 29), '모두 숨김·중요 항목 없음');
+}
+
+console.log('[v0.6.15 — 인연록 예산]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const count = async t => t.length;
+    const E = (n, bonds, x = {}) => ({ id: `e${n}`, from: { i: n * 10 }, to: { i: n * 10 + 9 }, title: 'T', summary: 'S', state: {}, quotes: [], bonds, ties: [], ...x });
+    const B = (w, x = {}) => ({ with: w, stage: 'friends', callsUser: 'captain', facts: [...Array(8)].map((_, j) => ({ kind: 'fact', text: `${w} fact ${j} ${'x'.repeat(80)}`, knownBy: [] })), intimacy: 'i'.repeat(200), ...x });
+    const es = [E(0, [B('Rook')]), E(1, [B('Wren')]), E(2, [B('Tarn')], { ties: [{ from: 'Rook', to: 'Wren', feeling: 'rival of' }] })];
+    const present = ['Rook', 'Wren', 'Tarn'];
+    const fit = (budget, overlay) => Bd.fitBonds({ built: Bd.buildBonds({ entries: es, overlay, userName: 'Ash' }), present, userName: 'Ash', count, settings: { bonds: { budget, itemsPerBond: 12, filterKnowledge: true } } });
+    const full = await fit(1e6);
+    ok(full.text === Bd.bondsText({ built: Bd.buildBonds({ entries: es, userName: 'Ash' }), present, userName: 'Ash', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } }), '예산 안이면 그대로');
+    let within = true;
+    for (const b of [3000, 1500, 900, 600, 450, 380, 300, 100]) { const r = await fit(b); if (r.tokens > b || r.over) within = false; }
+    ok(within, '어떤 예산이든 넘기지 않음');
+    const tight = await fit(380);
+    ok(tight.dropped.length && tight.dropped[0] === 'Rook' && !tight.text.includes('## Rook') && tight.text.includes('## Tarn'), '오래 안 나온 상대부터 뺌', JSON.stringify(tight));
+    const pins = { pins: { rook: [{ id: 'p', name: 'Rook', text: 'P'.repeat(300) }] }, edits: {}, ties: {} };
+    const pin = await fit(200, pins);
+    ok(pin.text.includes('P'.repeat(300)) && pin.over && !pin.dropped.includes('Rook'), '못박기는 남기고 넘침을 알림', JSON.stringify(pin).slice(0, 200));
+    ok(Bd.buildBonds({ entries: es, userName: 'Ash', sceneKeep: 0 }).bonds.every(b => b.scenes.length === 0), '장면 이력 0이면 넣지 않음');
+}
+
+console.log('[v0.6.15 — 인지 범위]');
+{
+    const Bd = await import(R + '/src/bonds.js');
+    const resolve = n => (n === 'Ashling' ? 'Ash' : n);
+    const mk = kb => [{ id: 'e0', from: { i: 0 }, to: { i: 9 }, state: {}, bonds: [{ with: 'Rook', facts: [{ kind: 'secret', text: 'the vault code', knownBy: kb }] }] }];
+    const set = { bonds: { itemsPerBond: 12, filterKnowledge: true, mentioned: { items: 3 } } };
+    const show = (kb, knownBy, present = ['Rook']) => Bd.bondsText({ built: Bd.buildBonds({ entries: mk(kb), resolve, userName: 'Ash', overlay: { pins: {}, ties: {}, edits: knownBy ? { 'e0:0:0': { knownBy } } : {} } }), present, userName: 'Ash', settings: set });
+    ok(show(['Rook']).includes('the vault code (recorded as known to: Rook)') && !show(['Rook']).includes('NOT know'), '유저가 빠진 기록은 모른다고 단정하지 않음', show(['Rook']));
+    ok(show(['Ash']).includes('(Rook does NOT know this)'), '유저만 아는 비밀은 상대가 모른다고 표시');
+    ok(/the vault code\n/.test(show(['Ashling', 'Rook'])), '서기가 쓴 다른 표기');
+    ok(/the vault code\n/.test(show(['Rook'], ['Ashling', 'Rook'])), '직접 고친 아는 사람도 다른 표기를 맞춤', show(['Rook'], ['Ashling', 'Rook']));
+    ok(show(['Rook'], null, ['Rook', 'Wren']).includes('(Wren does NOT know this; recorded as known to: Rook)'), '모르는 제3자와 함께');
+    const off = Bd.offstageText({ built: Bd.buildBonds({ entries: mk(['Rook', 'Wren']), resolve, userName: 'Ash' }), names: ['Rook'], present: ['Wren'], userName: 'Ash', settings: set });
+    ok(off.includes('(recorded as known to: Rook, Wren)') && !off.includes('NOT know'), '장면 밖 인물에도 같은 표시', off);
+}
+
+console.log('[v0.6.15 — 줄거리 예산]');
+{
+    const Ly = await import(R + '/src/layers.js');
+    const In = await import(R + '/src/inject.js');
+    const count = async t => t.length;
+    const es = [...Array(8)].map((_, k) => ({ id: `e${k}`, from: { i: k * 10 }, to: { i: k * 10 + 9 }, title: `T${k}`, logline: `line ${k}`, summary: `full ${k} ${'s'.repeat(400)}`, quotes: [], state: {} }));
+    const acts = [Ly.makeAct(es.slice(0, 3), { title: 'A', logline: 'act line', summary: `act ${'a'.repeat(300)}`, quotes: [] })];
+    const plan = (storyBudget, x = {}) => In.storyPlan({ entries: es, acts, boundary: 79, count, settings: { inject: { story: true, storyBudget }, layers: { enabled: true, recentEntries: 4, recentActs: 2, ...x } } });
+    const all = await plan(1e6);
+    ok(all.omitted === 0 && !all.brief.length && all.levels.act === 1 && all.levels.entry === 5 && all.detailed.size === 5, '예산 안이면 그대로', JSON.stringify(all.levels));
+    const one = await plan(all.storyTokens - 1);
+    ok(one.brief.length === 1 && one.brief[0].from === 30 && one.story.includes('line 3') && !one.story.includes('full 3') && one.story.includes('act aaa') && one.omitted === 0, '가장 오래된 장부터 한 줄로, 막은 그대로', JSON.stringify(one.brief));
+    ok(one.storyTokens <= all.storyTokens - 1 && !one.detailed.has('e3') && one.detailed.has('e7'), '예산 지킴·줄인 장은 검색 후보로 돌아감');
+    const hard = await plan(1100);
+    ok(hard.omitted === 0 && hard.story.includes('act line') && hard.story.includes('full 7') && hard.storyTokens <= 1100, '막까지 줄여도 최근 장은 남김', JSON.stringify(hard.brief));
+    const cut = await plan(60);
+    ok(cut.omitted > 0 && cut.omittedRange.from === 0 && cut.omittedRange.to < 79 && cut.storyTokens <= 60, '그래도 넘치면 오래된 것부터 빼고 구간을 알림', JSON.stringify([cut.omitted, cut.omittedRange]));
+    const none = await plan(5);
+    ok(none.story === '' && none.omitted === 6 && none.omittedRange.to === 79, '하나도 못 넣으면 모두 생략으로 셈', JSON.stringify([none.omitted, none.omittedRange]));
+    const zero = Ly.storyUnits({ entries: es, acts, boundary: 79, recentEntries: 0, recentActs: 0 });
+    ok(zero[0].level === 'act' && zero.length === 6, '최근 회 수 0이면 막으로 접음', zero.map(u => u.level).join());
+    const a2 = [0, 2].map((s, k) => ({ ...Ly.makeAct(es.slice(s, s + 2), { title: 'A', summary: 'a' }), id: `a${k}` }));
+    const vol = Ly.makeVolume(a2, { title: 'V', summary: 'v' });
+    ok(Ly.storyUnits({ entries: es, acts: a2, volumes: [vol], boundary: 79, recentEntries: 1, recentActs: 0 })[0].level === 'volume', '최근 막 수 0이면 권으로 접음');
+    ok(Ly.unitLine({ level: 'act', no: 1, item: { from: { i: 0 }, to: { i: 9 }, title: 'X', summary: 'First sentence of the older record. Second.' } }).endsWith('First sentence of the older record.'), '한 줄 줄거리가 없으면 첫 문장');
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);

@@ -12,13 +12,12 @@ import { track, statusBlock, detectRule, importRule as parseImportedRule, export
 import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, glossaryLines, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups, koWarnings, KO_FILL_SYSTEM, buildKoFill, parseKoFill, applyKoFill } from './src/names.js';
 import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
-import { buildBonds, sceneState, sceneText, presentNames, bondsText, mentionedNames, offstageText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
+import { buildBonds, sceneState, sceneText, presentNames, fitBonds, mentionedNames, offstageText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 import { resolveLayers, planActs, planVolumes, detailFrontier, overlapActs, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
 import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
 import { plan as importPlan } from './src/importer.js';
 import { makeCarry, carryStats, carryBase, carryText, personaOf, cleanPersona, personaText, personaKey, recordChanges, logChange } from './src/carry.js';
-import { storyUnits, unitBlock } from './src/layers.js';
 import { estimateTokens } from './src/recorder.js';
 
 const TAG = '[비망록]';
@@ -239,22 +238,13 @@ function fallbackPresent(c = ctx()) {
     }
     return [c.characters?.[c.characterId]?.name || c.name2].filter(Boolean);
 }
-/** ② 인연록 블록 — 예산을 넘으면 항목·장면 이력을 줄입니다. */
-async function bondsPlan(sc) {
+/** ② 인연록 블록 — 숨긴 구간의 항목을 먼저 고르고, 예산을 넘으면 줄입니다(fitBonds). */
+async function bondsPlan(sc, boundary) {
     const s = state.settings;
-    const out = { text: '', tokens: 0, present: [] };
+    const out = { text: '', tokens: 0, present: [], dropped: [], over: false };
     if (!s.bonds.inject) return out;
-    let b = built();
-    out.present = presentNames(sc, resolveName, ctx().name1 || '', fallbackPresent());
-    let set = s;
-    for (let n = 0; n < 5; n++) {
-        const text = bondsText({ built: b, present: out.present, userName: ctx().name1 || '', settings: set });
-        const t = text ? await count(text) : 0;
-        if (t <= s.bonds.budget || n === 4) { out.text = text; out.tokens = t; break; }
-        set = { ...set, bonds: { ...set.bonds, itemsPerBond: Math.max(1, Math.floor(set.bonds.itemsPerBond / 2)) } };
-        if (n >= 2) b = { ...b, bonds: b.bonds.map(x => ({ ...x, scenes: x.scenes.slice(-1), lines: [] })) };
-    }
-    return out;
+    const present = presentNames(sc, resolveName, ctx().name1 || '', fallbackPresent());
+    return { ...(await fitBonds({ built: built(), present, userName: ctx().name1 || '', settings: s, boundary, count })), present };
 }
 
 /**
@@ -546,7 +536,7 @@ async function buildInjection(boundary, { peek = false } = {}) {
     const sceneHidden = !!sc && boundary !== null && boundary !== undefined && sc.at <= boundary;
     const scene = s.inject.scene && sceneHidden ? sceneText(sc, { resolve: resolveName }) : '';
     const sceneSkip = !s.inject.scene ? 'off' : !sc ? '' : !sceneHidden ? 'visible' : '';
-    const bp = await bondsPlan(sc);
+    const bp = await bondsPlan(sc, boundary);
     // 인계받은 이전 채팅 줄거리와 페르소나 고정 외형은 ① 덩어리 맨 앞(바뀌는 일이 드묾)
     const carry = s.inject.story ? carryText(d) : '';
     const me = personaText(persona(), c.name1 || '');
@@ -1184,7 +1174,7 @@ Object.assign(app, {
         const s = state.settings;
         const sp = await storyPlan({ entries: d.entries, boundary, settings: { ...s, inject: { ...s.inject, story: true, storyBudget: s.handoff.budget } }, count, acts: d.acts || [], volumes: d.volumes || [] });
         // 이어서 인계할 때: 이번 채팅 줄거리를 먼저 넣고, 남는 예산만큼 이전 인계 줄거리를 뒤(최신)부터 붙입니다.
-        const mine = sp.units.map(unitBlock).join('\n\n');
+        const mine = sp.blocks.join('\n\n');
         let room = s.handoff.budget - (mine ? await count(mine) : 0);
         const older = [];
         for (const para of String(d.carry?.story || '').split(/\n{2,}/).reverse()) {

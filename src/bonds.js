@@ -170,9 +170,9 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
     for (const b of map.values()) {
         b.items = b.items.filter(x => !ed[x.id]?.hidden).map(x => {
             const o = ed[x.id];
-            return o ? { ...x, text: o.text || x.text, knownBy: Array.isArray(o.knownBy) ? o.knownBy : x.knownBy, edited: true } : x;
+            return o ? { ...x, text: o.text || x.text, knownBy: Array.isArray(o.knownBy) ? o.knownBy.map(resolve).filter(Boolean) : x.knownBy, edited: true } : x;
         });
-        b.scenes = b.scenes.slice(-Math.max(0, sceneKeep));
+        b.scenes = sceneKeep > 0 ? b.scenes.slice(-sceneKeep) : [];
         b.lines = b.lines.slice(-3);
     }
     // 못박기: 열쇠를 지금 기준으로 다시 묶고(호칭·번체 차이 합침) 상대에 붙입니다.
@@ -257,8 +257,10 @@ export function presentNames(sc, resolve, userName, fallback = []) {
  * 인지 범위: 아는 사람이 정해진 항목은 장면에 있는 상대 중 누군가 알 때만. 일부만 알면 표시.
  * 유저 캐릭터가 아는 사람에 들어 있으면 늘 보이되, 다른 인물은 모른다고 표시합니다
  * (유저만 아는 비밀이 아예 사라지지 않게, 그렇다고 상대가 아는 것처럼 새지도 않게).
+ * 상대는 적혀 있는데 유저만 빠진 항목은, 정말 모르는 것인지 서기가 빠뜨린 것인지 기록만으로는 알 수 없습니다.
+ * 모른다고 단정하지 않고 아는 것으로 기록된 사람만 적습니다.
  */
-export function visibleTo(item, present, userKey = '', ownerKey = '', userName = '') {
+export function visibleTo(item, present, userKey = '', ownerKey = '') {
     if (!item.knownBy?.length) return { show: true, note: '' };
     const kb = new Set(item.knownBy.map(norm));
     // 항목은 '유저와 그 상대 둘 사이'의 일입니다. 아는 사람에 둘 다 없으면 서기가 곁에서 본 제3자만 적은 것이므로
@@ -271,11 +273,49 @@ export function visibleTo(item, present, userKey = '', ownerKey = '', userName =
     const knowers = present.filter(p => kb.has(norm(p)));
     const others = present.filter(p => !kb.has(norm(p)));
     if (!knowers.length && !(userKey && kb.has(userKey))) return { show: false, note: '' };
-    const not = [...others, ...(userKey && !kb.has(userKey) ? [userName || 'the User character'] : [])];
-    return { show: true, note: not.length ? ` (${not.join(', ')} do${not.length > 1 ? '' : 'es'} NOT know this)` : '' };
+    const bits = [];
+    if (others.length) bits.push(`${others.join(', ')} do${others.length > 1 ? '' : 'es'} NOT know this`);
+    if (userKey && !kb.has(userKey)) bits.push(`recorded as known to: ${[...new Set(item.knownBy)].join(', ')}`);
+    return { show: true, note: bits.length ? ` (${bits.join('; ')})` : '' };
 }
 
-export function bondsText({ built, present, userName, settings }) {
+const KEY_KINDS = new Set(['first', 'promise', 'secret']);
+const LASTING_KINDS = new Set(['gift', 'date', 'like']);
+/** 시간 순 목록에서 n개를 처음부터 끝까지 고르게 뽑습니다(하나면 가장 최근 것). */
+function spread(list, n) {
+    if (n <= 0) return [];
+    if (list.length <= n) return list.slice();
+    if (n === 1) return [list.at(-1)];
+    return Array.from({ length: n }, (_, k) => list[Math.round(k * (list.length - 1) / (n - 1))]);
+}
+/**
+ * 인연 항목 고르기. 원문이 아직 보이는 구간의 항목은 원문과 겹치므로, 숨긴 구간(boundary까지)의 항목을 먼저 넣습니다.
+ * - 보이는 구간에서는 처음·약속·비밀만 최대 3개(limit의 1/4), 그리고 자리가 남을 때만 나머지.
+ * - 숨긴 구간이 넘치면 절반은 처음·약속·비밀을 시기별로 고르게, 다음은 선물·기념일·취향 2개까지, 남는 자리는 최근 것부터.
+ * - 숨긴 원문이 없으면(boundary가 null) 최근 것부터 limit개.
+ * 인계받은 항목(i = -1)은 숨긴 구간으로 봅니다. 같은 판·같은 경계면 같은 결과입니다(캐시 유지).
+ * @param {{i:number, kind:string}[]} items 오래된 것부터
+ */
+export function selectItems(items, limit, boundary = null) {
+    if (limit <= 0) return [];
+    if (items.length <= limit) return items.slice();
+    if (boundary === null || boundary === undefined) return items.slice(-limit);
+    const old = items.filter(x => x.i <= boundary), recent = items.filter(x => x.i > boundary);
+    const picked = new Set();
+    const take = (list, n) => { for (const x of list) { if (n <= 0) break; if (!picked.has(x)) { picked.add(x); n--; } } };
+    take(recent.filter(x => KEY_KINDS.has(x.kind)).reverse(), Math.min(3, Math.floor(limit / 4)));
+    const room = limit - picked.size;
+    if (old.length > room) {
+        take(spread(old.filter(x => KEY_KINDS.has(x.kind)), Math.ceil(room / 2)), room);
+        take(old.filter(x => LASTING_KINDS.has(x.kind)).reverse(), Math.min(2, limit - picked.size));
+    }
+    take(old.slice().reverse(), limit - picked.size);
+    take(recent.slice().reverse(), limit - picked.size);
+    return items.filter(x => picked.has(x));
+}
+
+/** @param {number|null} [p.boundary] 숨긴 마지막 메시지 번호(없으면 null) */
+export function bondsText({ built, present, userName, settings, boundary = null }) {
     const B = settings.bonds;
     // 장면 인물 이름도 인연록과 같은 기준(명부·괄호·호칭)으로 맞춥니다.
     if (built.canon) present = [...new Set(present.map(built.canon).filter(Boolean))];
@@ -289,13 +329,12 @@ export function bondsText({ built, present, userName, settings }) {
         const addr = [b.callsUser && `${b.name} → ${userName || 'user'}: "${b.callsUser}"`, b.userCalls && `${userName || 'User'} → ${b.name}: "${b.userCalls}"`, b.selfRef && `${b.name} refers to himself/herself as "${b.selfRef}"`].filter(Boolean);
         if (addr.length) rows.push(`Address (who → whom): ${addr.join('; ')}`);
         for (const p of b.pins) rows.push(`Fixed (set by user, never contradict): ${p.text}`);
-        const items = [];
-        for (const it of b.items.slice().reverse()) {
-            if (items.length >= B.itemsPerBond) break;
-            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name), userName) : { show: true, note: '' };
-            if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
+        const notes = new Map();
+        for (const it of b.items) {
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name)) : { show: true, note: '' };
+            if (v.show) notes.set(it, v.note);
         }
-        if (items.length) rows.push(...items);
+        for (const it of selectItems([...notes.keys()], B.itemsPerBond, boundary)) rows.push(`- [${it.kind}] ${it.text}${notes.get(it)}`);
         if (b.lines.length) rows.push(`Lines to remember: ${b.lines.map(l => l.text).join(' / ')}`);
         if (b.scenes.length) rows.push(`Recent intimate scenes (vary; do not repeat the same acts or positions): ${b.scenes.map(s => s.text).join(' | ')}`);
         if (rows.length) parts.push(`## ${b.name}\n${rows.join('\n')}`);
@@ -304,6 +343,41 @@ export function bondsText({ built, present, userName, settings }) {
     if (ties.length) parts.push(`## Between them\n${ties.map(t => `- ${t.from} → ${t.to}: ${[t.feeling && `${t.feeling}${t.note ? ` (${t.note})` : ''}`, t.calls && `calls ${t.to} "${t.calls}"`].filter(Boolean).join('; ')}`).join('\n')}`);
     if (!parts.length) return '';
     return `<relationships with="${userName || 'user'}">\nRelationship ledger for characters in the current scene. Do not skip relationship stages. Characters only know what they witnessed or were told.\n\n${parts.join('\n\n')}\n</relationships>`;
+}
+
+/**
+ * ② 인연록을 예산(settings.bonds.budget) 안에 맞춥니다.
+ * 항목 → 장면 이력·대사 → 관계선 → 오래 안 나온 상대 → 관계 단계·호칭 순으로 줄입니다.
+ * 못박기는 사용자가 정한 것이라 빼지 않습니다. 못박기만으로 예산을 넘으면 그대로 두고 over로 알립니다.
+ * @returns {Promise<{text:string, tokens:number, dropped:string[], over:boolean}>} dropped: 예산 때문에 통째로 빠진 상대
+ */
+export async function fitBonds({ built, present, userName, settings, boundary = null, count }) {
+    const budget = settings.bonds.budget, per = settings.bonds.itemsPerBond;
+    const out = { text: '', tokens: 0, dropped: [], over: false };
+    const attempt = async (b, items) => {
+        out.text = bondsText({ built: b, present, userName, boundary, settings: { ...settings, bonds: { ...settings.bonds, itemsPerBond: items } } });
+        out.tokens = out.text ? await count(out.text) : 0;
+        return out.tokens <= budget;
+    };
+    if (await attempt(built, per)) return out;
+    for (const div of [2, 4]) if (await attempt(built, Math.max(1, Math.floor(per / div)))) return out;
+    let b = { ...built, bonds: built.bonds.map(x => ({ ...x, scenes: x.scenes.slice(-1), lines: [] })) };
+    if (await attempt(b, Math.max(1, Math.floor(per / 8)))) return out;
+    b = { ...b, bonds: b.bonds.map(x => ({ ...x, scenes: [] })) };
+    if (await attempt(b, 0)) return out;
+    b = { ...b, ties: [] };
+    if (await attempt(b, 0)) return out;
+    const canon = built.canon || (x => x);
+    const here = new Set(present.map(n => norm(canon(n))));
+    // built.bonds는 최근에 나온 상대부터라 뒤에서부터 뺍니다.
+    for (const x of b.bonds.filter(x => here.has(norm(x.name)) && !x.pins?.length).reverse()) {
+        b = { ...b, bonds: b.bonds.filter(y => y !== x) };
+        out.dropped.push(x.name);
+        if (await attempt(b, 0)) return out;
+    }
+    b = { ...b, bonds: b.bonds.map(x => ({ ...x, stage: '', callsUser: '', userCalls: '', selfRef: '' })) };
+    out.over = !(await attempt(b, 0));
+    return out;
 }
 
 // ---------- 장면 밖 인물(최근 대화에 이름이 나온 상대) ----------
@@ -362,7 +436,7 @@ export function offstageText({ built, names, present, userName, settings }) {
         const items = [];
         for (const it of b.items.slice().reverse()) {
             if (items.length >= (M.items ?? 3)) break;
-            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name), userName) : { show: true, note: '' };
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name)) : { show: true, note: '' };
             if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
         }
         rows.push(...items);
