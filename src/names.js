@@ -6,7 +6,7 @@
 export const LANGS = ['ko', 'zh', 'ja', 'en'];
 export const KIND_LABEL = { person: '인물', place: '장소', group: '세력·집단', term: '용어' };
 const uid = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-import { nameKey } from './namekey.js';
+import { nameKey, foldHan, isBareTitle } from './namekey.js';
 // 표기 비교는 괄호 메모·번체/간체 차이를 무시합니다(namekey.js).
 const norm = nameKey;
 
@@ -31,13 +31,43 @@ export function findPendingSame(names, form) {
     return p ? names.list.find(e => e.id === p.sameAs) || null : null;
 }
 
-/** 서기에게 보내는 명부(대표 표기 한 줄씩) */
-export function rosterText(names, max = 80) {
-    return names.list.slice(0, max).map(e => {
+const CASED = '\\p{Script=Latin}\\p{Script=Cyrillic}\\p{N}';
+const isCased = s => /[\p{Script=Latin}\p{Script=Cyrillic}]/u.test(s);
+/** 글에 그 말이 나오는지. 로마자 이름은 낱말 단위로 봅니다(Ann이 planned에 걸리지 않게). */
+function appears(hay, word) {
+    if (!word || !hay.includes(word)) return false;
+    return !isCased(word) || new RegExp(`(?<![${CASED}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![${CASED}])`, 'u').test(hay);
+}
+
+/**
+ * 명부가 max명을 넘을 때 보낼 사람을 고릅니다. 글에 표기가 그대로 나온 사람은 max를 넘어도 모두,
+ * 남는 자리는 이름 일부만 나온 사람(Nora Vale의 Nora) → 명부 앞쪽 순서로 채웁니다.
+ */
+function pickRoster(list, text, max) {
+    if (list.length <= max) return list;
+    const raw = foldHan(String(text || '').normalize('NFKC')), hay = raw.toLowerCase();
+    const full = [], part = [], rest = [];
+    for (const e of list) {
+        const forms = formsOf(e);
+        if (forms.some(f => appears(hay, norm(f)))) { full.push(e); continue; }
+        const words = forms.flatMap(f => foldHan(String(f).normalize('NFKC')).split(/[\s·・]+/)).filter(w => !isBareTitle(w) && (isCased(w) ? w.length >= 3 && /^\p{Lu}/u.test(w) : w.length >= 2));
+        (words.some(w => appears(raw, w)) ? part : rest).push(e);
+    }
+    return [...full, ...[...part, ...rest].slice(0, Math.max(0, max - full.length))];
+}
+
+export const ROSTER_MAX = 80;
+/** 서기에게 보내는 명부(대표 표기 한 줄씩). text는 이번에 기록할 원문 — 명부가 길면 거기 나온 이름부터 보냅니다. */
+export function rosterText(names, { max = ROSTER_MAX, text = '' } = {}) {
+    return pickRoster(names.list, text, max).map(e => {
         const other = formsOf(e).filter(x => x !== e.canon);
         return `${e.canon}${other.length ? ` (also: ${[...new Set(other)].join(', ')})` : ''}`;
     }).join('\n');
 }
+
+export const PROPOSAL_MAX = 200;
+/** 서기가 기록하며 낸 제안 수(카드·로어북에서 가져온 것 제외) */
+export const proposalCount = names => names.pending.filter(x => !x.seed).length;
 
 /**
  * 서기 제안을 대기열에 넣습니다. 이미 명부에 있거나 무시한 표기, 대기 중인 같은 표기는 건너뜁니다.
@@ -56,7 +86,12 @@ export function addProposals(names, proposals, from, kinds = null) {
         names.pending.push({ id: uid(), name, lang: p.lang || '', kind: p.kind || 'person', sameAs: target ? target.id : null, sameAsText: target ? '' : String(p.same_as || ''), from: from ?? null, at: Date.now() });
         added++;
     }
-    if (names.pending.length > 200) names.pending.splice(0, names.pending.length - 200);
+    // 서기 제안은 최근 PROPOSAL_MAX개만 둡니다(뺀 수는 dropped에 세어 이름 탭에 보임). 카드·로어북 제안은 세지도 빼지도 않습니다.
+    let over = proposalCount(names) - PROPOSAL_MAX;
+    if (over > 0) {
+        names.dropped = (names.dropped || 0) + over;
+        names.pending = names.pending.filter(x => x.seed || over-- <= 0);
+    }
     return added;
 }
 
@@ -91,7 +126,7 @@ export function addSeedGroups(names, groups, langOf = () => '') {
             sameAs: hits[0]?.id || null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', at: Date.now() });
         added++;
     }
-    if (names.pending.length > 300) names.pending.splice(0, names.pending.length - 300);
+    // 사용자가 직접 가져온 제안이라 많아도 버리지 않습니다(창에서는 나눠 보임).
     return added;
 }
 

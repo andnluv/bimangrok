@@ -4,10 +4,19 @@
 // 키워드는 보조: 이름을 찾은 로어북 항목의 키워드 중 이름처럼 생긴 것을 '키워드에서' 표기로 함께 제안합니다.
 import { nameKey, stripNotes } from './namekey.js';
 
-const NAME_LABEL = /^(이름|성명|본명|풀네임|full\s*name|real\s*name|character\s*name|name|姓名|名字|名前|氏名|本名|角色名|人物名)$/i;
+const NAME_LABEL = /^(이름|성명|본명|진명|풀네임|full\s*name|real\s*name|true\s*name|character\s*name|name|姓名|名字|名前|氏名|本名|真名|角色名|人物名)$/i;
 const ALIAS_LABEL = /^(자|字|표자|호|號|号|별명|별칭|애칭|이명|통칭|alias(?:es)?|nicknames?|aka|also\s+known\s+as|courtesy\s*names?|style\s*names?|art\s*names?|通称|通稱|あだ名|別名|别名|外号|外號|昵称|暱稱|小名|乳名)$/i;
 const CHAR_BRACKET = /^\[(?:character|char|캐릭터|인물|등장인물|角色|人物|キャラクター)\s*[:：]\s*([^\]]+)\]$/i;
 const SENT = /[.。!?！？…]|\s(?:is|was|the|a|an)\s|입니다|이다|했다|한다|である|です/;
+
+// 쌍점 대신 줄표로 이은 줄: "True Name - Wren - 설명"
+const DASH_LINE = /^([^:：=—–―]{1,20}?)(?:\s+[-—–―]+\s+|\s*[—–―]+\s*)(.+)$/;
+// 이름 칸에 이름 대신 적는 말
+const NO_NAME = /^(?:unknown|unnamed|undisclosed|redacted|none|n\/?a|tbd|\?+|불명|미상|미정|없음|비공개|알\s*수\s*없음|不明|未知|未定|无|無|なし)$/i;
+// "Rowan the Bold"처럼 별호가 붙은 이름(the 때문에 문장으로 걸리지 않게 — 양쪽이 모두 대문자로 시작할 때만)
+const EPITHET = /^\p{Lu}[\p{L}'’-]*(?:\s\p{Lu}[\p{L}'’-]*){0,2}\sthe\s\p{Lu}[\p{L}'’-]+$/u;
+const PARTICLE = /^(?:of|the|de|da|di|du|del|van|von|der|den|la|le|al|el|bin|ibn|mac|no|y)$/;
+const FIELD_WORD = /^(?:age|class|type|rank|role|title|gender|race|description|나이|종류|등급|역할|직업|설명|성별|종족|비밀|年齢|年龄|種類|职业|職業|説明|说明)$/i;
 
 /** 스크립트로 언어 짐작 */
 export function langOf(s) {
@@ -28,23 +37,44 @@ export function nameLike(s) {
     return true;
 }
 
+/** 사람 이름 칸의 값·서기의 답처럼 이름인 것이 분명한 자리에서는 별호(X the Y)도 받습니다. */
+const personLike = s => nameLike(s) || (s.length <= 32 && EPITHET.test(s));
+
+/**
+ * 쌍점 없는 줄은 보통 문장일 수 있어 이름 모양이 뚜렷할 때만 받습니다.
+ * 대소문자가 있는 글자는 낱말마다 대문자로 시작, 그 밖의 글자는 조사·어미가 붙은 말이 아닐 때.
+ */
+function surelyName(s) {
+    if (FIELD_WORD.test(s)) return false;
+    const words = s.split(/\s+/);
+    if (/\p{Ll}|\p{Lu}/u.test(s)) return /^\p{Lu}/u.test(s) && words.every(w => /^\p{Lu}/u.test(w) || PARTICLE.test(w));
+    if (/[一-鿿][はがをにのでと]|され|した|ない|する/.test(s)) return false;
+    return words.length === 1 || (words.length <= 3 && !words.some(w => /(?:다|요|까|죠|것|말|는|은|을|를|의|에게|에서|으로|기|한|된)$/.test(w)));
+}
+
 const clean = s => String(s || '').replace(/\*\*|__|[`"“”「」『』]/g, '').trim();
 
 /** 모두 대문자인 로마자 이름(LIN QING)은 읽기 좋게(Lin Qing) */
 const tidyCase = s => (/[a-z]/.test(s) || !/[A-Z]{2}/.test(s) ? s : s.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()));
 
 /** "韓瑞 (한서), 字 瑞之 / Han Rui" → ['韓瑞', '한서', '瑞之', 'Han Rui'] */
-export function splitNames(value) {
+export function splitNames(value, like = nameLike) {
     const out = [];
     // "Shuye (書夜) — chosen by his teacher…"처럼 줄표 뒤 설명은 뗍니다.
     const head = clean(value).split(/\s[—–-]\s|—|――/)[0];
     for (let piece of head.split(/[,，、/／|;；]/)) {
         piece = piece.trim();
         if (!piece) continue;
-        const inner = [...piece.matchAll(/[(（]([^)）]+)[)）]/g)].flatMap(m => splitNames(m[1]));
-        out.push(tidyCase(stripNotes(piece).replace(/^(?:자|字|호|號|号|aka)\s+/i, '').trim()), ...inner);
+        const inner = [...piece.matchAll(/[(（]([^)）]+)[)）]/g)].flatMap(m => splitNames(m[1], like));
+        out.push(tidyCase(stripNotes(piece).replace(/^(?:자|字|호|號|号|aka|also\s+(?:called|known\s+as))\s+/i, '').trim()), ...inner);
     }
-    return [...new Set(out.map(x => x.trim()).filter(nameLike))];
+    return [...new Set(out.map(x => x.trim()).filter(like))];
+}
+
+/** 이름 칸의 값에서 이름을 읽습니다. 「Unknown」「불명」처럼 이름이 없다는 말은 뺍니다. */
+function namesIn(value) {
+    const head = stripNotes(clean(value).split(/\s[—–-]\s|—|――/)[0]);
+    return NO_NAME.test(head) ? [] : splitNames(value, personLike).filter(n => !NO_NAME.test(n));
 }
 
 /** 한 줄에서 표시를 읽습니다. @returns {{type:'name'|'alias'|'heading', names:string[]}|null} */
@@ -53,10 +83,15 @@ export function readLine(line) {
     if (!t) return null;
     const br = CHAR_BRACKET.exec(t);
     if (br) return { type: 'name', names: splitNames(br[1]) };
+    const dash = DASH_LINE.exec(t);
+    if (dash && NAME_LABEL.test(dash[1].trim())) {
+        const names = namesIn(dash[2]);
+        return { type: 'name', names: names.length && surelyName(names[0]) ? names.filter(surelyName) : [] };
+    }
     const lab = /^([^:：=]{1,20}?)\s*[:：=]\s*(.+)$/.exec(t);
     if (lab) {
         const label = lab[1].trim();
-        if (NAME_LABEL.test(label)) return { type: 'name', names: splitNames(lab[2]) };
+        if (NAME_LABEL.test(label)) return { type: 'name', names: namesIn(lab[2]) };
         if (ALIAS_LABEL.test(label)) return { type: 'alias', names: splitNames(lab[2]) };
         return null;
     }
@@ -174,7 +209,7 @@ export function parseSeed(text, sources) {
     try { arr = JSON.parse(s.slice(a, b + 1)); } catch { return null; }
     if (!Array.isArray(arr)) return null;
     return arr.filter(x => x && Array.isArray(x.names)).map(x => ({
-        forms: uniq(x.names.map(n => stripNotes(String(n || ''))).filter(nameLike)).slice(0, 8), kw: [],
+        forms: uniq(x.names.map(n => stripNotes(String(n || ''))).filter(personLike)).slice(0, 8), kw: [],
         src: [sources[(Number(x.src) || 0) - 1]?.label || '서기'], ai: true,
     })).filter(g => g.forms.length);
 }
