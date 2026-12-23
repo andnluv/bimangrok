@@ -1,6 +1,6 @@
 // 비망록 설정 — extension_settings.bimangrok에 저장합니다.
 export const KEY = 'bimangrok';
-export const VERSION = '0.6.14';
+export const VERSION = '0.6.15';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
@@ -33,9 +33,9 @@ export const DEFAULTS = Object.freeze({
         enabled: true,          // B. 인연록 — 서기에게 관계 변화를 함께 받음
         inject: true,           // ② 장면에 있는 상대의 인연록을 ① 아래에 붙여 넣음
         filterKnowledge: true,  // 인지 범위: 아는 사람이 정해진 항목은 장면에 그 사람이 있을 때만
-        itemsPerBond: 12,       // 상대마다 넣을 최근 항목 수
+        itemsPerBond: 12,       // 상대마다 넣을 항목 수(숨긴 구간의 항목 먼저)
         sceneHistory: 3,        // 관계별 최근 장면 이력 개수(0이면 넣지 않음)
-        budget: 3000,           // ② 최대 토큰(넘으면 최근에 나온 상대부터 남김)
+        budget: 3000,           // ② 최대 토큰(넘으면 최근에 나온 상대부터 남김. 못박기는 빼지 않음)
         mentioned: { enabled: true, scan: 4, max: 2, items: 3 }, // 장면 밖이라도 최근 메시지 scan개에 이름이 나온 상대 max명을 요약으로(장면 상태와 같은 깊이)
     },
     keep: {
@@ -45,7 +45,7 @@ export const DEFAULTS = Object.freeze({
     },
     inject: {
         story: true,            // ① 장면 요약 — 원문 유지 범위 바로 위
-        storyBudget: 6000,      // ① 최대 토큰
+        storyBudget: 6000,      // ① 최대 토큰(넘으면 오래된 장부터 한 줄로 줄임)
         scene: true,            // ③ 마지막 장면 상태 + 이 장면 동안의 일시 상태(장면이 바뀌면 만료)
         sceneDepth: 6,           // 매 턴 바뀌는 블록(상태·장면·찾은 기록)은 마지막 몇 턴 위에 모아 둠. 원문 몇 턴이 블록과 프리셋 출력 지침 사이에 남아 문체를 잡게 함
         depthLayout: 2,
