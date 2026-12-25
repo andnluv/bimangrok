@@ -809,9 +809,9 @@ Object.assign(app, {
     },
     names: () => (state.diary ? names() : null),
     approveName: async (id, mergeInto, opts = {}) => { approve(names(), id, mergeInto || null, { ...opts, langOf }); await saveDiary(state.diary).catch(() => {}); ui.render(); },
-    /** 카드·로어북에서 온 제안을 한 번에 승인(합치기 제안은 그 항목으로, 키워드 표기 포함). */
+    /** 카드·로어북에서 온 제안을 한 번에 승인(합치기 제안은 그 항목으로, 키워드 표기 포함). 카드 이름뿐인 제안은 인물이 아닐 수 있어 뺍니다. */
     approveSeeds: async () => {
-        const ids = names().pending.filter(p => p.seed).map(p => [p.id, p.sameAs]);
+        const ids = names().pending.filter(p => p.seed && !p.card).map(p => [p.id, p.sameAs]);
         for (const [id, into] of ids) approve(names(), id, into || null, { langOf });
         await saveDiary(state.diary).catch(() => {}); ui.render();
         return ids.length;
