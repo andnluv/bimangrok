@@ -1756,6 +1756,59 @@ console.log('[v0.6.16 — 서기에게 묻기: 함께 보내기·중지·다시 
     }
 }
 
+console.log('[v0.6.17 — 같은 이름의 다른 인물]');
+{
+    const NK = await import(R + '/src/namekey.js');
+    const Sd = await import(R + '/src/seed.js');
+    const N = await import(R + '/src/names.js');
+    const Bd = await import(R + '/src/bonds.js');
+    const k = NK.nameKey;
+    ok(k('Rowan Hale (Swimsuit)') !== k('Rowan Hale') && k('ローワン〔サマー〕') !== k('ローワン') && k('로완（수영복）') !== k('로완'), '버전 표시가 붙으면 다른 사람');
+    ok(k('Rowan (Swimsuit)') === k('Rowan（水着）') && k('Rowan (Swimsuit)') === k('Rowan Swimsuit') && k('Rowan (Summer Swimsuit)') === k('Rowan [Swimsuit Summer]'), '버전 표시의 언어·괄호·순서 차이는 같게');
+    ok(k('Rowan (the spy)') === k('Rowan') && k('로완(부상)') === k('로완') && k('Rowan (wolf form)') === k('Rowan') && NK.stripNotes('Rowan (Swimsuit) [injured]') === 'Rowan (Swimsuit)', '다른 메모는 전처럼 뗌', NK.stripNotes('Rowan (Swimsuit) [injured]'));
+    ok(k('Rowan (younger version)') !== k('Rowan') && k('Rowan (young)') === k('Rowan'), '버전이라고 적었을 때만 나눔');
+    // 인연록
+    const E = (i, w) => ({ id: `e${i}`, from: { i }, to: { i }, state: {}, bonds: [{ with: w, stage: `s${i}`, facts: [] }], ties: [] });
+    const reg = N.emptyNames(); reg.list.push({ id: 'r', canon: 'Rowan Hale', kind: 'person', forms: { ja: 'ローワン' }, variants: [] });
+    const b = Bd.buildBonds({ entries: [E(0, 'Rowan Hale'), E(1, 'Rowan Hale (Summer)'), E(2, 'ローワン（水着）'), E(3, 'Rowan Hale (injured)')], userName: 'U', resolve: n => N.findByForm(reg, n)?.canon || n });
+    ok(b.bonds.length === 3 && b.bonds.find(x => x.name === 'Rowan Hale')?.stage === 's3', '인연록도 따로', JSON.stringify(b.bonds.map(x => [x.name, x.stage])));
+    // 로어북 항목
+    const src = (title, text, keys = []) => ({ label: `L: ${title}`, title, text, keys, entry: true });
+    const of = (r, n) => r.groups.find(g => g.forms[0] === n);
+    const lore = [src('Rowan', 'True Name: Rowan Hale', ['Rowan', '로완', 'ローワン']), src('Ember Knight', 'Name: Ember Knight (Rowan Hale)', ['Ember Knight', 'Young Rowan', '잿불 기사']), src('Swimsuit', 'Name: Rowan Hale (Swimsuit)', ['Rowan', 'Dark Rowan', '로완 수영복'])];
+    for (const list of [lore, [...lore].reverse()]) {
+        const r = Sd.scanAll(list, 5), a = of(r, 'Rowan Hale'), e = of(r, 'Ember Knight'), v = of(r, 'Rowan Hale (Swimsuit)');
+        ok(r.groups.length === 3 && a.forms.join() === 'Rowan Hale' && e.forms.join() === 'Ember Knight' && a.kw.includes('로완') && a.kw.includes('Rowan') && !v.kw.includes('Rowan') && v.kw.includes('로완 수영복'), '각자 항목이 있으면 합치지 않고 겹친 표기는 본래 인물에게', JSON.stringify(r.groups));
+    }
+    ok(Sd.scanAll([src('a', 'Name: Orla Fenwick (Orla)'), src('b', 'Name: Orla')], 5).groups.length === 1 && Sd.scanAll([src('a', '이름: 한서 (韓瑞)'), src('b', '姓名：韓瑞')], 5).groups.length === 1 && Sd.scanAll([src('a', 'Name: Ember Knight (Rowan Hale)')], 5).groups[0].forms.length === 2, '짧은 이름·다른 언어·항목이 하나뿐이면 전처럼 한 사람');
+    ok(Sd.readLine('Name: Orla (Winter Form)').names.join() === 'Orla', '모습을 적은 괄호는 이름이 아님');
+    ok(Sd.parseSeed('[{"src":1,"names":["Rowan Hale (Swimsuit)","Rowan Hale","Dark Rowan"]}]', [{ label: 'x' }])[0].forms.join() === 'Rowan Hale (Swimsuit),Dark Rowan', '서기가 본래 이름을 함께 답해도 합치지 않음');
+    // 예전 판에서 묶어 둔 제안
+    const n = N.emptyNames();
+    N.addSeedGroups(n, [{ forms: ['Rowan Hale', 'Ember Knight'], kw: [], src: ['x'] }, { forms: ['Orla'], kw: [], src: ['x'] }], Sd.langOf);
+    N.addSeedGroups(n, Sd.scanAll(lore, 5).groups, Sd.langOf);
+    ok(n.pending.length === 4 && !n.pending.find(p => p.name === 'Rowan Hale').forms.length && n.pending.some(p => p.name === 'Ember Knight') && n.pending.some(p => p.name === 'Orla'), '다시 가져오면 묶여 있던 제안을 나눔', JSON.stringify(n.pending.map(p => [p.name, p.forms])));
+    // 정규식 키워드
+    ok(Sd.plainKeys('/(?<![ァ-ヶー])ローワン(?![ァ-ヶー])/').join() === 'ローワン' && Sd.plainKeys('/(?<![가-힣])로완(?!의 ?검|성)/i').join() === '로완' && Sd.plainKeys('/\\bRowan\\b|\\bHale\\b/').join() === 'Rowan,Hale', '정규식 키워드에서 이름 꺼내기');
+    ok(Sd.plainKeys('/Row(an|en)/').join() === '/Row(an|en)/' && Sd.plainKeys('/a.*b/').join() === '/a.*b/' && Sd.plainKeys('Rowan').join() === 'Rowan', '풀 수 없는 정규식은 그대로');
+    const m = N.emptyNames(); m.list.push({ id: 'r', canon: 'Rowan Hale', kind: 'person', forms: { en: 'Rowan Hale' }, variants: ['Rowan', '로완'] });
+    N.addSeedGroups(m, Sd.scanAll([lore[0]], 5).groups, Sd.langOf);
+    ok(m.pending.length === 1 && m.pending[0].name === 'ローワン', '이미 있는 인물에는 빠진 표기만 제안');
+    ok(m.pending[0].sameAs === 'r', '그 인물에 더하는 제안으로 둠');
+    // 카드 이름
+    const c = Sd.scanAll([{ label: '카드', text: 'A gatehouse.', cardName: 'Gatehouse', title: 'Gatehouse' }], 5).groups[0];
+    const c2 = Sd.scanAll([{ label: '카드', text: 'Name: Orla Fenwick', cardName: 'Orla', title: 'Orla' }], 5).groups[0];
+    ok(c.card === true && !c2.card, '카드 이름뿐이면 표시', JSON.stringify([c, c2]));
+}
+{
+    const env = makeEnv({ n: 4 });
+    env.ctx.characters = [{ name: 'Gatehouse', avatar: 'g.png', description: 'A gatehouse.', data: { character_book: { entries: [{ keys: ['/(?<![ァ-ヶー])オーラ(?![ァ-ヶー])/'], content: 'Name: Orla' }] } } }];
+    await boot(env, {});
+    const app = globalThis.__bimangrok;
+    await app.seedNames({ ai: false });
+    ok(await app.approveSeeds() === 1 && env.diary().names.list.map(e => e.canon).join() === 'Orla' && env.diary().names.list[0].forms.ja === 'オーラ' && env.diary().names.pending[0].card, '모두 승인에서 카드 이름은 빠짐', JSON.stringify(env.diary().names));
+}
+
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
 if (failed) console.log(fails.join('\n'));
 process.exit(failed ? 1 : 0);

@@ -699,7 +699,7 @@ export class DiaryWindow {
 
         const pend = h('section', { class: 'bmr-card' }, h('h3', {}, `제안 ${n.pending.length}개`));
         if (!n.pending.length) pend.append(h('p', { class: 'bmr-note' }, '서기가 기록할 때 명부에 없는 이름이나 다른 표기를 찾으면 여기에 제안합니다.'));
-        const seeds = n.pending.filter(p => p.seed).length;
+        const seeds = n.pending.filter(p => p.seed && !p.card).length;
         if (seeds > 1) pend.append(h('div', { class: 'bmr-actions small' }, btn(`카드·로어북 제안 ${seeds}개 모두 승인`, () => this.app.approveSeeds(), { ic: 'check' })));
         if (n.dropped && proposalCount(n) >= PROPOSAL_MAX) pend.append(h('p', { class: 'bmr-note bmr-warn' }, `서기 제안은 최근 ${PROPOSAL_MAX}개까지만 둡니다. 지금까지 오래된 제안 ${n.dropped}개를 뺐습니다.`));
         const shown = Math.max(PENDING_PAGE, this.pendShown || 0);
@@ -709,6 +709,7 @@ export class DiaryWindow {
             const kwBox = p.kw?.length ? h('input', { type: 'checkbox', checked: true }) : null;
             pend.append(h('div', { class: 'bmr-field' },
                 h('div', { class: 'bmr-row' }, h('strong', {}, p.name), h('span', { class: 'bmr-meta' }, [KIND[p.kind], p.lang, p.seed === 'ai' ? '서기' : p.seed ? '카드·로어북' : ''].filter(Boolean).join(' · '))),
+                p.card ? h('p', { class: 'bmr-note bmr-warn' }, '카드 이름입니다. 세계관·해설 카드처럼 인물이 아니면 [무시]를 누르세요. 모두 승인에는 들어가지 않습니다.') : null,
                 p.forms?.length ? h('p', { class: 'bmr-note' }, `같은 사람: ${p.forms.join(', ')}`) : null,
                 kwBox ? h('label', { class: 'bmr-note' }, kwBox, ` 키워드에서: ${p.kw.join(', ')}`) : null,
                 p.src?.length ? h('p', { class: 'bmr-meta' }, `출처: ${p.src.slice(0, 3).join(' · ')}${p.src.length > 3 ? ` 외 ${p.src.length - 3}` : ''}`) : null,

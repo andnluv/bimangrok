@@ -103,6 +103,13 @@ export function addProposals(names, proposals, from, kinds = null) {
  */
 export function addSeedGroups(names, groups, langOf = () => '') {
     let added = 0;
+    // 예전에 한 사람으로 묶어 둔 제안이 이번에는 여러 사람으로 나뉘었으면, 묶은 제안을 빼고 나뉜 대로 다시 넣습니다.
+    const heads = (groups || []).filter(g => !g.ai && g.forms?.length).map(g => norm(g.forms[0]));
+    names.pending = names.pending.filter(p => {
+        if (!p.seed) return true;
+        const own = new Set([p.name, ...(p.forms || []), ...(p.kw || [])].map(norm));
+        return new Set(heads.filter(k => own.has(k))).size < 2;
+    });
     for (const g of groups || []) {
         const forms = (g.forms || []).filter(Boolean);
         if (!forms.length) continue;
@@ -118,12 +125,13 @@ export function addSeedGroups(names, groups, langOf = () => '') {
             const have = new Set([dup.name, ...(dup.forms || [])].map(norm));
             dup.forms = [...(dup.forms || []), ...fresh.filter(f => !have.has(norm(f)))];
             dup.kw = [...new Set([...(dup.kw || []), ...kw])].filter(f => !dup.forms.some(x => norm(x) === norm(f)) && norm(f) !== norm(dup.name));
+            if (!g.card) delete dup.card;
             dup.src = [...new Set([...(dup.src || []), ...(g.src || [])])];
             continue;
         }
         const head = fresh[0] || kw[0];
         names.pending.push({ id: uid(), name: head, lang: langOf(head), kind: 'person', forms: fresh.filter(f => f !== head), kw: kw.filter(f => f !== head),
-            sameAs: hits[0]?.id || null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', at: Date.now() });
+            sameAs: hits[0]?.id || null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', ...(g.card ? { card: true } : {}), at: Date.now() });
         added++;
     }
     // 사용자가 직접 가져온 제안이라 많아도 버리지 않습니다(창에서는 나눠 보임).

@@ -1,5 +1,6 @@
 // 이름 비교용 열쇠 — 같은 인물이 표기 차이로 여러 명으로 갈라지지 않게 합니다(v0.6.7).
 // ① 괄호 메모 떼기: 한서(서지) · 韓瑞（瑞之） · Kai [the spy] → 한서 · 韓瑞 · Kai
+//    단, 다른 버전을 가리키는 괄호(Rowan (Winter version))는 다른 인물이라 떼지 않습니다(v0.6.17).
 // ② 번체 → 간체 접기(비교할 때만): 韓瑞 = 韩瑞, 程遠 = 程远. 표시·저장하는 이름은 바꾸지 않습니다.
 // ③ 호칭 떼기: 이미 아는 이름에 호칭이 붙은 경우만(한서 장군 → 한서, 瑞之將軍 → 瑞之, Lord Kai → Kai).
 //    모르는 이름에서는 떼지 않습니다(공손무의 '공'처럼 이름 일부일 수 있으므로).
@@ -27,16 +28,43 @@ export function foldHan(s) {
     return out;
 }
 
-/** 괄호 메모를 뗍니다. 괄호뿐인 이름은 그대로 둡니다. */
+// 괄호 안이 메모가 아니라 '같은 이름의 다른 인물'을 가리키는 말. 떼면 서로 다른 인물이 한 사람으로 합쳐집니다.
+// 잘못 갈라진 이름은 [합치기]로 묶을 수 있지만 잘못 합쳐진 기록은 나눌 수 없어, 이 말들은 남깁니다.
+const VARIANT_WORDS = `alter オルタ 얼터|santa サンタ 산타|lily リリィ リリー 릴리|swimsuit 水着 수영복|summer サマー
+saber セイバー 세이버|archer アーチャー 아처|lancer ランサー 랜서|rider ライダー 라이더|caster キャスター 캐스터|assassin アサシン 어새신|berserker バーサーカー 버서커
+ruler ルーラー 룰러|avenger アヴェンジャー 어벤저|foreigner フォーリナー 포리너|pretender プリテンダー 프리텐더`;
+const VARIANT = new Map();
+for (const g of VARIANT_WORDS.split(/[|\n]/)) { const w = g.trim().split(/\s+/); for (const x of w) VARIANT.set(x, w[0]); }
+
+/** 괄호 안의 말이 다른 버전 표시면 비교용 말(水着 → swimsuit), 아니면 ''. "Santa Form"·"younger version"도 봅니다. */
+export function variantOf(note) {
+    const t = String(note ?? '').normalize('NFKC').toLowerCase().trim();
+    const m = /^(.+?)\s*(?:version|ver\.?|aspect|버전|バージョン)$/.exec(t);
+    const words = (m ? m[1] : t.replace(/\s*(?:form|class|폼|클래스|クラス)$/, '')).split(/[\s·・/]+/).filter(Boolean);
+    if (words.length && words.every(w => VARIANT.has(w))) return words.map(w => VARIANT.get(w)).sort().join(' ');
+    return m ? m[1] : '';
+}
+
+const NOTE = /\s*[([【〔<《]([^)\]】〕>》]*)[)\]】〕>》]\s*/g;
+/** 괄호 메모를 뗍니다. 괄호뿐인 이름과 다른 버전 표시(Rowan (Winter version))는 그대로 둡니다. */
 export function stripNotes(s) {
     const t = String(s ?? '').normalize('NFKC').trim();
-    const out = t.replace(/\s*[([【〔<《][^)\]】〕>》]*[)\]】〕>》]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    const out = t.replace(NOTE, (m, x) => (variantOf(x) ? ` (${x.trim()}) ` : ' ')).replace(/\s+/g, ' ').trim();
     return out || t;
+}
+/** 다른 버전 표시까지 뗀 이름(Rowan (Winter version) → Rowan) */
+export function baseName(s) { return stripNotes(s).replace(/\s*\([^)]*\)$/, '') || stripNotes(s); }
+/** 이름에 붙은 다른 버전 표시. 괄호 없이도 분명한 말까지 봅니다. */
+export function variantIn(s) {
+    const t = stripNotes(s), inner = /\(([^)]*)\)$/.exec(t);
+    if (inner && variantOf(inner[1])) return variantOf(inner[1]);
+    const words = t.toLowerCase().split(/[\s·・]+/);
+    return words.length > 1 ? words.map(w => VARIANT.get(w)).filter(w => w === 'alter' || w === 'santa').sort().join(' ') : '';
 }
 
 /** 비교용 이름 열쇠 */
 export function nameKey(s) {
-    return foldHan(stripNotes(s)).toLowerCase();
+    return foldHan(stripNotes(s)).replace(/\s*\(([^)]*)\)$/, (m, x) => (variantOf(x) ? ` ${variantOf(x)}` : m)).toLowerCase();
 }
 
 // 이름 뒤에 붙는 호칭(한국어·중국어·일본어)과 앞에 붙는 호칭(영어)
