@@ -6,15 +6,15 @@ import { Recorder, isStory, HIDE_FLAG, transHash } from './src/recorder.js';
 import { hidePlan, storyPlan, clearPrompts, headerLang, KEYS, HEADER } from './src/inject.js';
 import { readPreset } from './src/preset.js';
 import { DiaryWindow } from './src/ui.js';
-import { profileName, testProfile, askScribe } from './src/scribe.js';
+import { profileName, testProfile, askScribe, profileLabels } from './src/scribe.js';
 import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal, untranslated } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
 import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, glossaryLines, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups, koWarnings, KO_FILL_SYSTEM, buildKoFill, parseKoFill, applyKoFill } from './src/names.js';
 import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
-import { buildBonds, sceneState, sceneText, presentNames, fitBonds, mentionedNames, offstageText, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
+import { buildBonds, sceneState, sceneText, presentNames, fitBonds, mentionedNames, offstageText, factsForScribe, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
 import { resolveLayers, planActs, planVolumes, detailFrontier, overlapActs, LAYER_SYSTEM, buildLayerPrompt, parseLayer, makeAct, makeVolume, groupEpisodes } from './src/layers.js';
-import { buildPlot, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
+import { buildPlot, openForScribe, plotForScribe, plotText, emptyPlot, addPlot, editPlot } from './src/plot.js';
 import { indexEntries, missingVectors, embed, queryText, rank, recallText } from './src/search.js';
 import { plan as importPlan } from './src/importer.js';
 import { makeCarry, carryStats, carryBase, carryText, personaOf, cleanPersona, personaText, personaKey, recordChanges, logChange } from './src/carry.js';
@@ -71,11 +71,19 @@ const recorder = new Recorder({
     getExtraStrip: () => (currentRule()?.blocks || []).map(b => toRegex(b.find)).filter(Boolean),
     // 서기에게 보내는 인연록·약속 목록은 이번 구간보다 앞선 기록만으로 접습니다.
     // (앞쪽 구간을 늦게 다시 기록할 때 뒤 이야기의 관계 단계가 앞 기록으로 새어 들어가 현재 관계를 덮어쓰지 않게)
-    getRoster: (batch) => ({
-        roster: state.diary ? [personaRoster(), rosterText(names(), { text: (batch?.lines || []).join('\n') })].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
-        userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: state.diary && state.settings.bonds.enabled ? ledgerForScribe(builtBefore(batch?.from)) : '',
-        askPlot: state.settings.plot.enabled, plot: state.diary && state.settings.plot.enabled ? plotForScribe(builtPlotBefore(batch?.from)) : '',
-    }),
+    getRoster: (batch) => {
+        const bonds = state.diary && state.settings.bonds.enabled && builtBefore(batch?.from);
+        const plot = state.diary && state.settings.plot.enabled && builtPlotBefore(batch?.from);
+        const excerpt = (batch?.lines || []).join('\n');
+        const open = plot ? openForScribe(plot, excerpt) : [];
+        return {
+            labels: profileLabels(ctx()),
+            roster: state.diary ? [personaRoster(), rosterText(names(), { text: (batch?.lines || []).join('\n') })].filter(Boolean).join('\n') : '', askNames: state.settings.names.propose ? state.settings.names.kinds : false,
+            userName: ctx().name1 || '', askBonds: state.settings.bonds.enabled, ledger: bonds ? ledgerForScribe(bonds) : '',
+            facts: bonds ? factsForScribe(bonds, 18, excerpt) : [], canon: bonds?.canon,
+            askPlot: state.settings.plot.enabled, plot: plot ? plotForScribe(plot, open) : '', openIds: open.map(t => t.id),
+        };
+    },
     onRecorded: (diary, entry, proposed) => {
         diary.names ||= emptyNames();
         const n = addProposals(diary.names, proposed, entry.id, state.settings.names.kinds);

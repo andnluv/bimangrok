@@ -94,6 +94,7 @@ export function resolveLayers(diary) {
 export const LAYER_SYSTEM = `You condense records of a long-form roleplay into a higher-level record, so the story can be recalled when the detailed records no longer fit.
 
 Rules:
+- Use names instead of guessed pronouns. Preserve actor, recipient, owner and story time. Distinguish observed events from later recollections. Keep the latest confirmed status of plans and who learned what, without turning guesses into facts.
 - Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms and quoted lines exactly as written (Korean, Chinese, Japanese, etc.).
 - Keep what matters later: turning points, decisions, promises and conditions, firsts, relationship changes, secrets and who knows them, lasting injuries or changes, important objects, in-story dates. Drop moment-to-moment detail.
 - Sexual and violent events are recorded plainly when they matter to the story or the relationship, without euphemism or judgment.

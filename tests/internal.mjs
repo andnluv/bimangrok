@@ -509,12 +509,12 @@ console.log('[v0.3 인연록 — 순수 함수]');
     const set = { bonds: { itemsPerBond: 12, filterKnowledge: true } };
     b = Bd.buildBonds({ entries: [e1, e2], resolve, userName: '연화' });
     let txt = Bd.bondsText({ built: b, present: ['瑞之', '程遠'], userName: '연화', settings: set });
-    ok(txt.includes('secret heir (程遠 does NOT know this; recorded as known to: ') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
+    ok(txt.includes('secret heir (recorded as known to: 瑞之') && txt.includes('Stage: lovers') && txt.includes('张遼') === false, '인지 범위 표시', txt);
     ok(txt.includes('## Between them') && txt.includes('程遠 → 瑞之: jealous of'), '관계선은 둘 다 있을 때');
     ok(txt.includes('Recent intimate scenes'), '장면 이력 주입');
     const kOnly = Bd.buildBonds({ entries: [mk('k', 0, 1, pr2(JSON.stringify({ title: 'k', summary: 'k', bonds: [{ with: '程遠', facts: [{ kind: 'secret', text: 'Zhang knows of the plot', known_by: ['노숙'] }] }] })))], resolve });
     txt = Bd.bondsText({ built: kOnly, present: ['程遠'], userName: '연화', settings: set });
-    ok(txt.includes('Zhang knows of the plot') && !txt.includes('NOT know'), '아는 사람에 당사자·유저가 없으면 곁에서 본 사람 목록으로 보고 둘은 안다고 봄', txt);
+    ok(!txt.includes('Zhang knows of the plot'), '제3자만 아는 비밀 숨김', txt);
     ok(Bd.bondsText({ built: kOnly, present: ['程遠'], userName: '연화', settings: { bonds: { itemsPerBond: 12, filterKnowledge: false } } }).includes('Zhang knows of the plot'), '거르기 끄면 표시 없이');
     // 못박기·손질
     const ov = Bd.emptyBonds();
@@ -593,7 +593,7 @@ console.log('[v0.3 인연록 — 통합]');
     await env.gen();
     const v = env.prompts.bimangrok_story?.v || '';
     ok(v.includes('<relationships with="하늘">') && v.includes('Stage: lovers') && v.includes('Kai → 하늘: "루루"'), '② 인연록 주입(원문 유지 미설정이어도)', v.slice(0, 300));
-    ok(v.includes('Secret') && v.includes('Promise') && !v.includes('known only'), '인지 범위: 제3자만 적힌 항목은 당사자·유저가 아는 것으로');
+    ok(!v.includes('Secret') && v.includes('Promise'), '제3자 한정 비밀은 거르고 약속 유지');
     ok(!v.includes('## 하늘'), '유저 자신은 인연록 상대가 아님');
     const sv = env.prompts.bimangrok_scene;
     ok(!sv?.v, '③ 기록한 원문이 아직 보이면 장면 상태 넣지 않음', JSON.stringify(sv));
@@ -1285,10 +1285,10 @@ console.log('[v0.6.7 — 이름 갈라짐·관계 역전·비밀]');
     const ov = { pins: { '韓瑞': [{ id: 'p', name: '韓瑞', text: 'sworn brother' }] }, edits: {}, ties: { '程遠>韓瑞': { hidden: true } } };
     const b3 = Bd.buildBonds({ entries: [...es, mk('f', 50, 59, [], { ties: [{ from: '程远', to: '韩瑞', feeling: 'rival of' }] })], overlay: ov, userName: '백연화' });
     ok(b3.bonds.find(x => NK.nameKey(x.name) === NK.nameKey('韓瑞'))?.pins.length === 1 && b3.ties.length === 0, '예전 열쇠의 못박기·숨긴 관계선도 이어짐');
-    // 비밀: 유저만 아는 것은 보이되 상대는 모른다고 표시, 남만 아는 것은 계속 거름
+    // 비밀: 유저만 아는 것은 보이되 확인한 범위를 표시, 남만 아는 것은 계속 거름
     const sec = Bd.buildBonds({ entries: [mk('s', 0, 9, [{ with: 'Kai', facts: [{ kind: 'secret', text: 'User is the heir', knownBy: ['하늘'] }, { kind: 'secret', text: 'Kai is a spy', knownBy: ['Mira'] }, { kind: 'secret', text: 'Shared plan', knownBy: ['하늘', 'Mira'] }] }])], userName: '하늘' });
     const st = Bd.bondsText({ built: sec, present: ['Kai'], userName: '하늘', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } });
-    ok(st.includes('User is the heir (Kai does NOT know this)') && st.includes('- [secret] Kai is a spy\n') && st.includes('Shared plan (Kai does NOT know this)'), '유저가 아는 비밀은 상대 모름 표시·제3자만 적힌 것은 둘이 안다고 봄', st);
+    ok(st.includes('User is the heir (recorded as known to: 하늘)') && !st.includes('Kai is a spy') && st.includes('Shared plan (recorded as known to: 하늘, Mira)'), '유저 범위와 제3자 한정 비밀 구분', st);
     ok(Bd.bondsText({ built: sec, present: ['Kai (spy)'], userName: '하늘', settings: { bonds: { itemsPerBond: 12, filterKnowledge: true } } }).includes('## Kai'), '장면 인물 이름도 괄호 메모를 떼고 맞춤');
 }
 {
@@ -1603,10 +1603,10 @@ console.log('[v0.6.15 — 인지 범위]');
     const set = { bonds: { itemsPerBond: 12, filterKnowledge: true, mentioned: { items: 3 } } };
     const show = (kb, knownBy, present = ['Rook']) => Bd.bondsText({ built: Bd.buildBonds({ entries: mk(kb), resolve, userName: 'Ash', overlay: { pins: {}, ties: {}, edits: knownBy ? { 'e0:0:0': { knownBy } } : {} } }), present, userName: 'Ash', settings: set });
     ok(show(['Rook']).includes('the vault code (recorded as known to: Rook)') && !show(['Rook']).includes('NOT know'), '유저가 빠진 기록은 모른다고 단정하지 않음', show(['Rook']));
-    ok(show(['Ash']).includes('(Rook does NOT know this)'), '유저만 아는 비밀은 상대가 모른다고 표시');
-    ok(/the vault code\n/.test(show(['Ashling', 'Rook'])), '서기가 쓴 다른 표기');
-    ok(/the vault code\n/.test(show(['Rook'], ['Ashling', 'Rook'])), '직접 고친 아는 사람도 다른 표기를 맞춤', show(['Rook'], ['Ashling', 'Rook']));
-    ok(show(['Rook'], null, ['Rook', 'Wren']).includes('(Wren does NOT know this; recorded as known to: Rook)'), '모르는 제3자와 함께');
+    ok(show(['Ash']).includes('(recorded as known to: Ash)'), '유저만 확인된 비밀 표시');
+    ok(/the vault code \(recorded as known to: Ash, Rook\)/.test(show(['Ashling', 'Rook'])), '서기가 쓴 다른 표기');
+    ok(/the vault code \(recorded as known to: Ash, Rook\)/.test(show(['Rook'], ['Ashling', 'Rook'])), '직접 고친 아는 사람도 다른 표기를 맞춤', show(['Rook'], ['Ashling', 'Rook']));
+    ok(show(['Rook'], null, ['Rook', 'Wren']).includes('(recorded as known to: Rook)'), '모르는 제3자와 함께');
     const off = Bd.offstageText({ built: Bd.buildBonds({ entries: mk(['Rook', 'Wren']), resolve, userName: 'Ash' }), names: ['Rook'], present: ['Wren'], userName: 'Ash', settings: set });
     ok(off.includes('(recorded as known to: Rook, Wren)') && !off.includes('NOT know'), '장면 밖 인물에도 같은 표시', off);
 }

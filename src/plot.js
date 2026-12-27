@@ -2,6 +2,8 @@
 // 서기가 장마다 새로 생긴 것과 풀린 것을 기록(entry.plot)에 함께 남기고, 여기서 접어 목록을 만듭니다.
 // 사용자가 고친 것(숨김·해결 표시·글 고침·직접 추가)은 diary.plot 덧씌움에 둡니다 — 기록을 다시 써도 남습니다.
 
+import { relevantItems } from './relevance.js';
+
 export const THREAD_KINDS = ['promise', 'foreshadow', 'mystery', 'goal', 'conflict'];
 export const THREAD_LABEL = { promise: '약속', foreshadow: '복선', mystery: '수수께끼', goal: '목표', conflict: '갈등' };
 
@@ -14,7 +16,7 @@ export function parsePlot(obj) {
     const opened = Array.isArray(p.opened) ? p.opened : [];
     return {
         opened: opened.filter(x => x && str(x.text)).slice(0, 8).map(x => ({ kind: THREAD_KINDS.includes(x.kind) ? x.kind : 'foreshadow', text: str(x.text) })),
-        resolved: (Array.isArray(p.resolved) ? p.resolved : []).map(x => (typeof x === 'string' ? x.trim() : typeof x?.id === 'string' ? x.id.trim() : '')).filter(Boolean).slice(0, 12),
+        resolved: [...new Set((Array.isArray(p.resolved) ? p.resolved : []).map(x => (typeof x === 'string' ? x.trim() : typeof x?.id === 'string' ? x.id.trim() : '')).filter(Boolean))].slice(0, 30),
         diverged: (Array.isArray(p.diverged) ? p.diverged : []).map(x => str(typeof x === 'string' ? x : x?.text)).filter(Boolean).slice(0, 6),
     };
 }
@@ -53,13 +55,21 @@ export function buildPlot({ entries, overlay = emptyPlot() }) {
     return { threads: ts.sort((a, b) => a.from - b.from), divergences: divergences.map(apply).filter(Boolean).sort((a, b) => a.from - b.from), world: world.map(apply).filter(Boolean) };
 }
 
-/** 서기에게 보낼 열린 목록(id 포함) — 풀린 것을 id로 돌려받습니다. */
-export function plotForScribe(built) {
-    // 직접 추가한 것은 사용자 몫이라 빼고, 가져오기·인계로 들어온 것은 서기가 풀 수 있게 넣습니다.
-    const open = built.threads.filter(t => t.status === 'open' && (!t.user || t.src)).slice(-30);
+/** 최근 20개와 이전 항목 최대 10개를 순환합니다. 직접 추가·수정은 보호합니다. */
+export function openForScribe(built, excerpt = '') {
+    const all = built.threads.filter(t => t.status === 'open' && !t.edited && (!t.user || t.src));
+    if (all.length <= 30) return all;
+    const old = all.slice(0, -20), start = ((old[0].age || 0) * 5) % old.length;
+    const chosen = new Set([...relevantItems(old, excerpt, 5), ...old.slice(start), ...old.slice(0, start)]);
+    const keep = new Set([...chosen].slice(0, 10));
+    return old.filter(t => keep.has(t)).concat(all.slice(-20));
+}
+
+export function plotForScribe(built, open = openForScribe(built)) {
     const rows = open.map(t => `${t.id} [${t.kind}] ${t.text}`);
+    const manual = built.threads.filter(t => t.status === 'open' && (t.edited || (t.user && !t.src))).slice(-6);
     const dv = built.divergences.slice(-15).map(d => `- ${d.text}`);
-    return [rows.length ? `Open threads:\n${rows.join('\n')}` : 'Open threads: (none)', dv.length ? `Known divergences from canon:\n${dv.join('\n')}` : ''].filter(Boolean).join('\n');
+    return [rows.length ? `Open threads:\n${rows.join('\n')}` : 'Open threads: (none)', manual.length ? 'Read-only threads (do not repeat or resolve):\n' + manual.map(t => '- ' + t.text).join('\n') : '', dv.length ? `Known divergences from canon:\n${dv.join('\n')}` : ''].filter(Boolean).join('\n');
 }
 
 /**

@@ -210,7 +210,7 @@ export function entriesFor(name, entries, resolve = x => x, n = 12) {
 
 export function buildJournal({ bond, userName, entries, resolve = x => x, n = 12 }) {
     const k = norm(bond.name);
-    const items = bond.items.filter(it => !it.knownBy?.length || it.knownBy.some(x => norm(x) === k));
+    const items = bond.items.filter(it => !it.unconfirmed && (!it.knownBy?.length || it.knownBy.some(x => norm(x) === k)));
     const rows = [];
     if (bond.stage) rows.push(`Stage now: ${bond.stage}${bond.stageHistory.length ? ` (history: ${bond.stageHistory.map(x => `${x.stage}${x.why ? ` — ${x.why}` : ''}`).join(' → ')})` : ''}`);
     if (bond.callsUser) rows.push(`${bond.name} calls ${userName || 'the User character'} "${bond.callsUser}"`);
