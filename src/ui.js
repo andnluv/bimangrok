@@ -518,7 +518,7 @@ export class DiaryWindow {
                 if (this.editingItem === key) {
                     const koEdit = this.koOn && this.app.ko(it.text) !== null, koText = koEdit ? this.app.ko(it.text) : null;
                     const ta = h('textarea', { class: 'bmr-input', rows: '3' }); ta.value = koEdit ? koText : it.text;
-                    const kb = h('input', { class: 'bmr-input', value: (it.knownBy || []).join(', '), placeholder: '아는 사람(쉼표로). 비우면 둘 다 앎' });
+                    const kb = h('input', { class: 'bmr-input', value: (it.knownBy || []).join(', '), placeholder: '아는 사람(쉼표로). 비우면 제한 해제' });
                     box.append(ta, kb, koEdit ? h('p', { class: 'bmr-note' }, '한국어로 고치면 저장할 때 이 항목만 영어로 다시 번역합니다.') : null, h('div', { class: 'bmr-actions small' },
                         btn('저장', () => {
                             this.editingItem = null;
@@ -531,7 +531,7 @@ export class DiaryWindow {
                 }
                 box.append(h('div', { class: 'bmr-item' },
                     h('div', {}, h('span', { class: 'bmr-badge soft' }, FACT_LABEL[it.kind] || it.kind), ' ', this.t(it.text)),
-                    h('p', { class: 'bmr-meta' }, `${it.at}${it.knownBy?.length ? ` · 아는 사람: ${it.knownBy.join(', ')}` : ''}${it.edited ? ' · 직접 고침' : ''}`),
+                    h('p', { class: 'bmr-meta' }, `${it.at}${it.unconfirmed ? ' · 인지 미확인 (필터 사용 시 제외)' : it.knownBy?.length ? ` · 아는 사람: ${it.knownBy.join(', ')}` : ''}${it.edited ? ' · 직접 고침' : ''}`),
                     h('div', { class: 'bmr-actions small' },
                         btn('못박기', () => this.app.pinItem(b.name, it), { ic: 'pin' }),
                         btn('고치기', () => { this.editingItem = key; this.render(); }, { ic: 'pen' }),

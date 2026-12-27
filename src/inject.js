@@ -143,7 +143,7 @@ export async function storyPlan({ entries, boundary, settings, count, acts = [],
     if (!picked.length) return out;
     out.blocks = kept.map(r => r.text);
     out.brief = kept.filter(r => r.brief).map(r => ({ from: r.u.item.from.i, to: r.u.item.to.i }));
-    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first.${picked.some(u => u.level !== 'entry') ? ' Volumes and acts condense several scene records.' : ''}${out.brief.length ? ' Some records are shortened to one line.' : ''}${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${out.blocks.join('\n\n')}\n</story_record>`;
+    out.story = `<story_record>\nRecords of earlier messages that are no longer shown in full, oldest first. Plans and knowledge are historical as of each record. Follow later confirmed updates and fixed corrections. For past events prefer the original scene over later recollections. Preserve actor, owner and time.${picked.some(u => u.level !== 'entry') ? ' Volumes and acts condense several scene records.' : ''}${out.brief.length ? ' Some records are shortened to one line.' : ''}${omitted ? ` (${omitted} older records omitted.)` : ''}\n\n${out.blocks.join('\n\n')}\n</story_record>`;
     out.storyTokens = used; out.storyEntries = picked.length; out.units = picked;
     for (const { u, brief } of kept) { out.levels[u.level]++; if (u.level === 'entry' && !brief) out.detailed.add(u.item.id); }
     return out;

@@ -28,7 +28,7 @@ export function makeCarry({ chatId, card, story, built, plot, names, scene, item
         scene: scene ? { location: scene.location || '', time: scene.time || '', present: scene.present || [] } : null,
         bonds: (built?.bonds || []).map(b => ({
             name: b.name, stage: b.stage || '', callsUser: b.callsUser || '', userCalls: b.userCalls || '', selfRef: b.selfRef || '',
-            items: (b.items || []).slice(-itemsPerBond).map(x => ({ kind: x.kind, text: x.text, knownBy: x.knownBy || [] })),
+            items: (b.items || []).slice(-itemsPerBond).map(x => ({ kind: x.kind, text: x.text, knownBy: x.knownBy || [], ...(x.unconfirmed ? { unconfirmed: true } : {}) })),
             pins: (b.pins || []).map(p => p.text), lines: (b.lines || []).map(l => l.text),
         })).filter(b => b.stage || b.items.length || b.pins.length || b.callsUser || b.userCalls),
         ties: (built?.ties || []).map(t => ({ from: t.from, to: t.to, feeling: t.feeling, note: t.note || '', calls: t.calls || '' })),

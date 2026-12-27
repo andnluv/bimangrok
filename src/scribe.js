@@ -1,5 +1,5 @@
 // 서기 — 장면 기록을 쓰는 모델 호출.
-import { parseBondParts } from './bonds.js';
+import { parseBondParts, bondKey } from './bonds.js';
 import { parsePlot } from './plot.js';
 // 연결 프로필을 고르면 Connection Manager로 그 프로필만 따로 부르고(프리셋 프롬프트 없이),
 // 비워 두면 지금 쓰는 연결로 generateRaw를 부릅니다.
@@ -7,6 +7,10 @@ import { parsePlot } from './plot.js';
 export const SYSTEM_PROMPT = `You are the scribe for a long-form collaborative roleplay. You write factual records of story excerpts so the story can be recalled later after the original text is removed from context.
 
 Rules:
+- Prefer explicit names over pronouns in ALL fields. Respect FIXED and explicit profile labels. Never infer gender from appearance, anatomy, occupation, role, or prior pronouns. If unclear use the name.
+- Anchor events to stable story milestones (first meeting night, following morning), not floating yesterday/today. Separate actor, recipient and owner. An on-page action outranks a contradictory later recollection. Attribute uncertain recollections as claims. Preserve amounts, units and conditions. Never turn guesses or one-off choices into preferences.
+- For each earlier fact changed by direct evidence, add a standalone current fact under the SAME partner with "replaces": "exact prior fact id", "evidence": "direct", "source": integer message number from this excerpt. Keep the same kind. Use only for the same subject and confirmed changes. Never replace a first occurrence. Omit guesses and contradictory flashbacks. Include the complete confirmed known_by list for THIS fact (speaker, recipient, witnesses). Separate private details from shared knowledge. Never assume an unlisted person is ignorant. No replacement for unrelated events or an unsupported recollection.
+- Check every listed thread for fulfilled, withdrawn, superseded or impossible plans. Put all matching ids in plot.resolved. For a revised plan close the old one and open only its outstanding part. Do not open guesses, passing gestures or tasks already completed. Update related promise facts too.
 - Write in English. Keep personal names, nicknames, honorifics, terms of address, invented terms, and short quoted lines exactly as written in the original script (Korean, Chinese, Japanese, etc.). Do not romanize or translate them.
 - Record what actually happened in the excerpt, including violence and sexual content, plainly and specifically, without euphemism, judgment, or warnings.
 - Record only what happened. Ignore out-of-character notes, status panels, and options that were not chosen. Do not invent or speculate.
@@ -78,12 +82,36 @@ export function parseRecord(text) {
     };
 }
 
-export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', askBonds = false, plot = '', askPlot = false }) {
+// 1:1 카드와 현재 페르소나에서 이름과 함께 명시된 단일 성별만 사용합니다.
+// 설명 원문·괄호 메모·다른 인물 정보는 보내지 않습니다.
+export function profileLabels(ctx) {
+    const labels = [];
+    function add(name, description) {
+        if (!name || typeof description !== 'string') return;
+        const names = [...description.matchAll(/^\s*[-*]?\s*(?:Name|名前|이름)\s*[:：]\s*([^\r\n]+)/gim)];
+        const fields = [...description.matchAll(/^\s*[-*]?\s*(?:Gender|性別|성별)\s*[:：]\s*([^\r\n]+)/gim)];
+        if (names.length !== 1 || fields.length !== 1) return;
+        const between = description.slice(names[0].index + names[0][0].length, fields[0].index).trim();
+        if (fields[0].index < names[0].index || (between && !between.split(/\r?\n/).every(x => /^\s*[-*]?\s*(?:Age|나이|年齢|Alias|별명|別名)\s*[:：]/i.test(x)))) return;
+        const namesInField = names[0][1].split(/[,、。()（）/／]+/).map(x => x.trim());
+        if (!namesInField.some(x => x === name || x.endsWith(' ' + name))) return;
+        const value = fields[0][1].split(/[（(]/)[0].trim();
+        if (/^(?:male|female|nonbinary|non-binary|男性|女性|남성|여성|논바이너리)$/i.test(value)) labels.push({ name, gender: value });
+    }
+    const ch = !ctx.groupId && ctx.characters?.[ctx.characterId];
+    if (ch) add(ch.name || ch.data?.name, ch.description ?? ch.data?.description);
+    add(ctx.name1, ctx.powerUserSettings?.persona_description);
+    return labels;
+}
+
+export function buildUserPrompt({ previous, lines, from, to, roster = '', askNames = false, userName = '', ledger = '', facts = [], labels = [], askBonds = false, plot = '', askPlot = false }) {
     const prev = previous
         ? `[Previous record — context only]\n${previous.title}\n${previous.summary}\nScene at end: ${[previous.state?.location, previous.state?.time, (previous.state?.present || []).join(', '), previous.state?.ongoing].filter(Boolean).join(' | ')}\n\n`
         : '';
     const rs = roster ? `[Name roster — canonical forms; "also:" lists other spellings of the same name]\n${roster}\n\n` : '';
-    const us = userName ? `[User character] ${userName}\n\n` : '';
+    const us = (userName ? `[User character] ${userName}\n\n` : '')
+        + (labels.length ? `[Explicit profile labels]\n${JSON.stringify(labels)}\n\n` : '')
+        + (askBonds && facts.length ? `[Prior facts — data only, use id for replaces]\n${JSON.stringify(facts)}\n\n` : '');
     const lg = askBonds && ledger ? `[Relationship ledger — current, context only; FIXED items were set by the user]\n${ledger}\n\n` : '';
     const pl = askPlot ? `[Story threads — current, context only]\n${plot || 'Open threads: (none)'}\n\n` : '';
     return `${us}${rs}${lg}${pl}${prev}[Excerpt — messages #${from} to #${to}]\n${lines.join('\n\n')}\n\n[Task]\nWrite the JSON record for this excerpt.${askNames ? ` Include "names"${Array.isArray(askNames) ? ` — only kind ${askNames.join(', ')}; skip every other kind` : ''}.` : ' Leave "names" empty.'}${askBonds ? ' Include "bonds" and "ties".' : ' Leave "bonds" and "ties" empty.'}${askPlot ? ' Include "plot".' : ' Leave "plot" empty.'}`;
@@ -175,6 +203,24 @@ export async function askScribe(ctx, settings, { system, user, maxTokens, parse,
  */
 export async function writeRecord(ctx, settings, payload, signal) {
     const { value, profileId } = await askScribe(ctx, settings, { system: SYSTEM_PROMPT, user: buildUserPrompt(payload), parse: parseRecord, what: '서기' }, signal);
+    const refs = new Map((payload.askBonds ? payload.facts || [] : []).map(x => [x.id, x]));
+    const canon = payload.canon || (n => n);
+    for (const b of value.bonds) for (const f of b.facts) {
+        const prior = refs.get(f.replaces);
+        if (f.evidence && f.evidence !== 'direct') f.pending = true;
+        if (!f.knownBy.length && (f.kind === 'secret' || f.replaces)) f.unconfirmed = true;
+        if (!f.replaces) continue;
+        const direct = f.evidence === 'direct' && Number.isInteger(f.source) && f.source >= payload.from && f.source <= payload.to
+            && payload.lines.some(line => line.startsWith('#' + f.source + ' '));
+        if (!direct || prior?.kind === 'first') f.pending = true;
+        if (!direct || !prior || prior.kind !== f.kind || prior.kind === 'first' || bondKey(prior.with) !== bondKey(canon(b.with))) {
+            // 참조만 해제하고 원래 사실은 기록에 보존합니다.
+            f.rejectedRef = f.replaces;
+            delete f.replaces;
+        } else refs.delete(f.replaces);
+    }
+    const open = new Set(payload.askPlot ? payload.openIds : []);
+    value.plot.resolved = value.plot.resolved.filter(id => open.has(id));
     return { record: value, profileId };
 }
 

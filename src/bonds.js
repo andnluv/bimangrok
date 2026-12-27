@@ -3,6 +3,7 @@
 // 그래서 기록을 지우거나 다시 쓰면 인연록도 저절로 따라 바뀝니다.
 // 사용자가 손댄 것(못박기·숨긴 항목·고친 글·인지 범위)은 diary.bonds에 따로 두고 위에 덮습니다.
 
+import { relevantItems } from './relevance.js';
 import { nameKey, stripNotes, titleBase, foldHan, isBareTitle } from './namekey.js';
 
 export const FACT_KINDS = ['first', 'promise', 'gift', 'date', 'like', 'secret', 'fact'];
@@ -81,6 +82,9 @@ export function parseBondParts(obj) {
         callsUser: str(b.calls_user, 120), userCalls: str(b.user_calls, 120), selfRef: str(b.self_ref, 120),
         facts: Array.isArray(b.facts) ? b.facts.filter(f => f && str(f.text)).slice(0, 8).map(f => ({
             kind: FACT_KINDS.includes(f.kind) ? f.kind : 'fact', text: str(f.text), knownBy: list(f.known_by),
+            ...(str(f.evidence, 24) ? { evidence: str(f.evidence, 24) } : {}),
+            ...(Number.isInteger(f.source) ? { source: f.source } : {}),
+            ...(str(f.replaces, 100) ? { replaces: str(f.replaces, 100) } : {}),
         })) : [],
         intimacy: str(b.intimacy, 400),
     })) : [];
@@ -120,7 +124,7 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
         const b = get(name);
         if (src.stage) { b.stage = src.stage; b.stageHistory.push({ stage: src.stage, why: '', at: '이전 채팅', from: '' }); }
         b.callsUser = src.callsUser || b.callsUser; b.userCalls = src.userCalls || b.userCalls; b.selfRef = src.selfRef || b.selfRef;
-        (src.items || []).forEach((x, j) => b.items.push({ id: `carry:${k}:${j}`, kind: x.kind, text: x.text, knownBy: (x.knownBy || []).map(resolve), at: '이전 채팅', i: -1 }));
+        (src.items || []).forEach((x, j) => b.items.push({ id: `carry:${k}:${j}`, kind: x.kind, text: x.text, knownBy: (x.knownBy || []).map(resolve), unconfirmed: !!x.unconfirmed, at: '이전 채팅', i: -1 }));
         for (const l of src.lines || []) b.lines.push({ text: l, at: '이전 채팅' });
     });
     for (const t of baseTies) {
@@ -128,6 +132,7 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
         if (from && to && norm(from) !== norm(to)) ties.set(`${norm(from)}>${norm(to)}`, { from, to, feeling: t.feeling, note: t.note, calls: t.calls || '', at: '이전 채팅', history: [] });
     }
     const pool = entries.filter(e => !e.stale && !e.empty).sort((a, b) => a.from.i - b.from.i);
+    const links = new Map();
     for (const e of pool) {
         const at = `#${e.from.i}–#${e.to.i}`;
         (e.bonds || []).forEach((raw, k) => {
@@ -144,7 +149,18 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
             }
             (raw.facts || []).forEach((f, j) => {
                 const id = `${e.id}:${k}:${j}`;
-                b.items.push({ id, kind: f.kind, text: f.text, knownBy: (f.knownBy || []).map(resolve), at, i: e.to.i });
+                // 숨긴 중간 항목은 바로 위의 유효한 선행 항목으로 연결합니다.
+                // 직접 고친 사실과 충돌하는 자동 갱신은 그 후속 갱신까지 보류합니다.
+                const edit = overlay.edits?.[id];
+                const ref = links.get(f.replaces) || f.replaces;
+                const old = ref && b.items.find(x => x.id === ref && x.i < e.from.i);
+                if (edit?.hidden) { if (old) links.set(id, old.id); return; }
+                if (old && overlay.edits?.[old.id] && !edit) { links.set(id, old.id); return; }
+                if (f.pending && !edit) return;
+                if (old) b.items.splice(b.items.indexOf(old), 1);
+                const knownBy = (f.knownBy || []).map(resolve).filter(Boolean);
+                const unconfirmed = !knownBy.length && !!(f.unconfirmed || old?.knownBy.length || old?.unconfirmed);
+                b.items.push({ id, kind: f.kind, text: f.text, knownBy, unconfirmed, at, i: e.to.i });
             });
             if (raw.intimacy) b.scenes.push({ text: raw.intimacy, at, i: e.to.i });
         });
@@ -170,7 +186,7 @@ export function buildBonds({ entries, overlay = emptyBonds(), resolve = x => x, 
     for (const b of map.values()) {
         b.items = b.items.filter(x => !ed[x.id]?.hidden).map(x => {
             const o = ed[x.id];
-            return o ? { ...x, text: o.text || x.text, knownBy: Array.isArray(o.knownBy) ? o.knownBy.map(resolve).filter(Boolean) : x.knownBy, edited: true } : x;
+            return o ? { ...x, unconfirmed: x.unconfirmed && !Array.isArray(o.knownBy), text: o.text || x.text, knownBy: Array.isArray(o.knownBy) ? o.knownBy.map(resolve).filter(Boolean) : x.knownBy, edited: true } : x;
         });
         b.scenes = sceneKeep > 0 ? b.scenes.slice(-sceneKeep) : [];
         b.lines = b.lines.slice(-3);
@@ -253,30 +269,13 @@ export function presentNames(sc, resolve, userName, fallback = []) {
     return p.length ? p : fallback.map(resolve).filter(n => n && !isUser(n));
 }
 
-/**
- * 인지 범위: 아는 사람이 정해진 항목은 장면에 있는 상대 중 누군가 알 때만. 일부만 알면 표시.
- * 유저 캐릭터가 아는 사람에 들어 있으면 늘 보이되, 다른 인물은 모른다고 표시합니다
- * (유저만 아는 비밀이 아예 사라지지 않게, 그렇다고 상대가 아는 것처럼 새지도 않게).
- * 상대는 적혀 있는데 유저만 빠진 항목은, 정말 모르는 것인지 서기가 빠뜨린 것인지 기록만으로는 알 수 없습니다.
- * 모른다고 단정하지 않고 아는 것으로 기록된 사람만 적습니다.
- */
-export function visibleTo(item, present, userKey = '', ownerKey = '') {
+/** 명단 누락으로 앎·모름을 단정하지 않습니다. 장면에 확인된 인물이나 유저가 있어야 보입니다. */
+export function visibleTo(item, present, userKey = '') {
+    if (item.unconfirmed) return { show: false, note: '' };
     if (!item.knownBy?.length) return { show: true, note: '' };
     const kb = new Set(item.knownBy.map(norm));
-    // 항목은 '유저와 그 상대 둘 사이'의 일입니다. 아는 사람에 둘 다 없으면 서기가 곁에서 본 제3자만 적은 것이므로
-    // 둘은 안다고 봅니다(그대로 두면 당사자가 자기 약속을 모르는 것처럼 들어갑니다).
-    // 둘 중 하나라도 적혀 있으면 일부러 범위를 정한 것으로 보고 그대로 따릅니다.
-    if (!(userKey && kb.has(userKey)) && !(ownerKey && kb.has(ownerKey))) {
-        if (userKey) kb.add(userKey);
-        if (ownerKey) kb.add(ownerKey);
-    }
-    const knowers = present.filter(p => kb.has(norm(p)));
-    const others = present.filter(p => !kb.has(norm(p)));
-    if (!knowers.length && !(userKey && kb.has(userKey))) return { show: false, note: '' };
-    const bits = [];
-    if (others.length) bits.push(`${others.join(', ')} do${others.length > 1 ? '' : 'es'} NOT know this`);
-    if (userKey && !kb.has(userKey)) bits.push(`recorded as known to: ${[...new Set(item.knownBy)].join(', ')}`);
-    return { show: true, note: bits.length ? ` (${bits.join('; ')})` : '' };
+    if (!present.some(p => kb.has(norm(p))) && !kb.has(userKey)) return { show: false, note: '' };
+    return { show: true, note: ` (recorded as known to: ${[...new Set(item.knownBy)].join(', ')})` };
 }
 
 const KEY_KINDS = new Set(['first', 'promise', 'secret']);
@@ -331,7 +330,7 @@ export function bondsText({ built, present, userName, settings, boundary = null 
         for (const p of b.pins) rows.push(`Fixed (set by user, never contradict): ${p.text}`);
         const notes = new Map();
         for (const it of b.items) {
-            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name)) : { show: true, note: '' };
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey) : { show: true, note: '' };
             if (v.show) notes.set(it, v.note);
         }
         for (const it of selectItems([...notes.keys()], B.itemsPerBond, boundary)) rows.push(`- [${it.kind}] ${it.text}${notes.get(it)}`);
@@ -342,7 +341,7 @@ export function bondsText({ built, present, userName, settings, boundary = null 
     const ties = present.length > 1 ? built.ties.filter(t => want.has(norm(t.from)) && want.has(norm(t.to))) : [];
     if (ties.length) parts.push(`## Between them\n${ties.map(t => `- ${t.from} → ${t.to}: ${[t.feeling && `${t.feeling}${t.note ? ` (${t.note})` : ''}`, t.calls && `calls ${t.to} "${t.calls}"`].filter(Boolean).join('; ')}`).join('\n')}`);
     if (!parts.length) return '';
-    return `<relationships with="${userName || 'user'}">\nRelationship ledger for characters in the current scene. Do not skip relationship stages. Characters only know what they witnessed or were told.\n\n${parts.join('\n\n')}\n</relationships>`;
+    return `<relationships with="${userName || 'user'}">\nDo not skip relationship stages. Act only on witnessed or disclosed facts. Unlisted knowledge is unconfirmed. FIXED overrides recollections.\n\n${parts.join('\n\n')}\n</relationships>`;
 }
 
 /**
@@ -436,7 +435,7 @@ export function offstageText({ built, names, present, userName, settings }) {
         const items = [];
         for (const it of b.items.slice().reverse()) {
             if (items.length >= (M.items ?? 3)) break;
-            const v = B.filterKnowledge ? visibleTo(it, present, userKey, norm(b.name)) : { show: true, note: '' };
+            const v = B.filterKnowledge ? visibleTo(it, present, userKey) : { show: true, note: '' };
             if (v.show) items.unshift(`- [${it.kind}] ${it.text}${v.note}`);
         }
         rows.push(...items);
@@ -448,9 +447,19 @@ export function offstageText({ built, names, present, userName, settings }) {
     return `<offstage_relationships with="${userName || 'user'}">\nCharacters named in recent messages who are NOT in the current scene. Background for how they are talked about — do not bring them into the scene unless the story does.\n\n${parts.join('\n\n')}\n</offstage_relationships>`;
 }
 
+/** 이번에 실제로 보여 준 사실만 갱신 대상으로 인정합니다. 오래된 비밀·약속과 최근 항목을 함께 선택합니다. */
+export function factsForScribe(built, max = 18, excerpt = '') {
+    const pool = built.bonds.flatMap(b => b.items.filter(x => !x.edited)
+        .map(x => ({ id: x.id, with: b.name, kind: x.kind, text: x.text, known_by: x.knownBy, i: x.i, ...(x.unconfirmed ? { unconfirmed: true } : {}) })))
+        .sort((a, b) => a.i - b.i);
+    const important = pool.filter(x => ['secret', 'promise'].includes(x.kind));
+    const selected = new Set([...relevantItems(pool, excerpt, Math.floor(max / 3)), ...spread(important, Math.floor(max / 2)), ...pool.reverse()]);
+    return [...selected].slice(0, max).sort((a, b) => a.i - b.i);
+}
+
 /** 서기에게 보내는 지금 인연록(관계 단계·호칭·못박기 한 줄씩) */
 export function ledgerForScribe(built, max = 12) {
-    return built.bonds.slice(0, max).map(b => {
+    return built.bonds.filter((b, i) => i < max || b.pins?.length).map(b => {
         const bits = [b.stage && `stage: ${b.stage}`, b.callsUser && `calls user "${b.callsUser}"`, b.userCalls && `user calls "${b.userCalls}"`, b.selfRef && `self: "${b.selfRef}"`, ...b.pins.map(p => `FIXED: ${p.text}`)].filter(Boolean);
         return bits.length ? `${b.name} — ${bits.join('; ')}` : '';
     }).filter(Boolean).join('\n');
