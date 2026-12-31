@@ -125,22 +125,36 @@ function scanGroups(src, lines) {
     // 제목이 다른 표기(임청 ↔ LIN QING (林青))라 키워드로는 맞출 수 없는 경우를 위해 — 첫 줄만, 로어북 항목만.
     const titled = !!src.entry && nameLike(src.title) && !/^\d/.test(src.title || '');
     const groups = [];
-    let cur = null, notes = null;
+    let cur = null, notes = null, currentGroup = null;
     rows.forEach((row, k) => {
         const r = readLine(row);
         if (!r || !r.names.length) return;
         if (r.type === 'heading') {
-            let ok = r.names.filter(n => hints.has(nameKey(n)));
-            if (!ok.length && titled && k === 0) ok = [...r.names, src.title];
-            if (!ok.length) return;
-            cur = [...ok]; notes = []; groups.push({ forms: cur, notes });
+            // 키워드·제목만으로 인물인지 확정할 수 없습니다. 이름·별칭 표시가 없는 제목은 검토용 후보로 둡니다.
+            // 설명용 항목 제목은 그대로 이름으로 넣지 않습니다.
+            const matching = r.names.filter(n => hints.has(nameKey(n)));
+            if (!matching.length && !(titled && k === 0)) return;
+            const head = matching[0] || r.names[0];
+            const sameScript = (a, b) => langOf(a) === langOf(b);
+            const others = r.names.filter(n => n !== head && !sameScript(n, head));
+            cur = uniq([head, ...others]); notes = [];
+            currentGroup = { forms: cur, notes, heading: true, card: true,
+                titleCandidate: !matching.length && !/[#@:\[\]—–]|\s-\s/.test(src.title || '') ? src.title : '' };
+            groups.push(currentGroup);
         } else if (r.type === 'name') {
             // 같은 항목 안에서 이름 줄이 이어지면(예: 제목 뒤 이름:) 같은 사람으로 봅니다 — 겹치는 표기가 있을 때만.
-            if (cur && r.names.some(n => cur.some(c => nameKey(c) === nameKey(n)))) { cur.push(...r.names); notes.push(...(r.notes || [])); }
-            else { cur = [...r.names]; notes = [...(r.notes || [])]; groups.push({ forms: cur, notes }); }
-        } else if (r.type === 'alias' && cur) cur.push(...r.names);
+            if (cur && r.names.some(n => cur.some(c => nameKey(c) === nameKey(n)))) {
+                cur.push(...r.names); notes.push(...(r.notes || [])); currentGroup.card = false;
+            } else {
+                cur = [...r.names]; notes = [...(r.notes || [])];
+                currentGroup = { forms: cur, notes }; groups.push(currentGroup);
+            }
+        } else if (r.type === 'alias' && cur) {
+            if (currentGroup.heading && currentGroup.titleCandidate) cur.push(currentGroup.titleCandidate);
+            currentGroup.card = false; cur.push(...r.names);
+        }
     });
-    return groups.map(g => ({ forms: uniq(g.forms), notes: g.notes })).filter(g => g.forms.length);
+    return groups.map(g => ({ forms: uniq(g.forms), notes: g.notes, card: !!g.card })).filter(g => g.forms.length);
 }
 
 function uniq(list) {
@@ -186,43 +200,47 @@ export function scanAll(sources, lines = 5) {
     const groups = [], missed = [];
     for (const s of sources) {
         const found = scanGroups(s, lines);
-        if (!found.length && s.text?.trim()) missed.push(s);
+        if ((!found.length || found.every(g => g.card)) && s.text?.trim()) missed.push(s);
         if (s.cardName && nameLike(s.cardName)) {
             // 카드 이름은 늘 후보. 설명의 이름 줄이 카드 이름을 품고 있으면(Kai ⊂ Kai Lee) 같은 사람으로.
             const ck = nameKey(s.cardName);
             const hit = found.find(g => g.forms.some(n => { const k = nameKey(n); return k === ck || k.includes(ck) || ck.includes(k); }));
-            if (hit) hit.forms.unshift(s.cardName); else found.unshift({ forms: [s.cardName], notes: [], card: true }); // card: 카드 이름뿐이라 인물인지 모름(세계관·해설 카드)
+            if (hit && !hit.card) hit.forms.unshift(s.cardName); else if (!hit) found.unshift({ forms: [s.cardName], notes: [], card: true }); // card: 카드 이름뿐이라 인물인지 모름(세계관·해설 카드)
         }
         if (!found.length) continue;
         // 키워드는 그 항목에서 한 사람만 찾았을 때만 붙입니다(여러 사람이면 누구 것인지 모름).
         const kw = found.length === 1 ? keywordForms(s.keys, found[0].forms) : [];
-        for (const f of found) { const forms = uniq(f.forms); groups.push({ forms, heads: [forms[0]], notes: f.notes, card: !!f.card, kw: f === found[0] ? kw : [], src: [s.label] }); }
+        for (const f of found) {
+            const candidates = uniq(f.forms);
+            // 제목의 괄호 표기는 다른 언어 이름일 수도, 무공/직함일 수도 있습니다.
+            // 인물 표시가 없다면 대표 후보 한 개와 미확인 개별 선택으로만 둡니다.
+            const forms = f.card ? candidates.slice(0, 1) : candidates;
+            const tentative = uniq([...(f.card ? candidates.slice(1) : []), ...(f === found[0] ? kw : [])]);
+            groups.push({ forms, heads: [forms[0]], notes: f.notes, card: !!f.card, kw: tentative, src: [s.label] });
+        }
     }
     // 겹치는 표기로 합치기
     const merged = [];
-    // 표시 줄에서 찾은 표기나 키워드가 겹치면 같은 사람. 다른 묶음의 표시 줄에 나온 키워드는 확실한 표기로 올립니다.
+    // 명시된 이름 표기가 겹칠 때만 같은 사람입니다. 키워드가 겹친다는 이유만으로 합치지 않습니다.
     for (const g of groups) {
-        const keys = new Set([...g.forms, ...g.kw].map(nameKey));
-        const near = merged.filter(m => [...m.forms, ...m.kw].some(x => keys.has(nameKey(x))));
+        const keys = new Set(g.forms.map(nameKey));
+        const near = merged.filter(m => m.forms.some(x => keys.has(nameKey(x)))
+            || apart(m, g) && [...m.forms, ...m.kw].some(x => [...g.forms, ...g.kw].some(k => nameKey(k) === nameKey(x))));
         const into = near.find(m => !apart(m, g));
         for (const m of near) if (m !== into && apart(m, g)) settle(m, g);
         if (into) {
             into.heads.push(...g.heads); into.notes.push(...g.notes); into.card &&= g.card;
-            const fk = new Set([...into.forms, ...g.forms].map(nameKey));
-            into.forms = uniq([...into.forms, ...g.forms, ...[...into.kw, ...g.kw].filter(k => fk.has(nameKey(k)))]);
-            const fk2 = new Set(into.forms.map(nameKey));
-            into.kw = uniq([...into.kw, ...g.kw]).filter(k => !fk2.has(nameKey(k)));
-            // 키워드끼리만 겹쳤던 표시 줄 표기는 확실한 표기
-            into.forms = uniq([...into.forms, ...into.kw.filter(k => g.forms.some(f => nameKey(f) === nameKey(k)))]);
-            into.kw = into.kw.filter(k => !into.forms.some(f => nameKey(f) === nameKey(k)));
+            into.forms = uniq([...into.forms, ...g.forms]);
+            const fk = new Set(into.forms.map(nameKey));
+            into.kw = uniq([...into.kw, ...g.kw]).filter(k => !fk.has(nameKey(k)));
             into.src = [...new Set([...into.src, ...g.src])];
         } else merged.push(g);
     }
-    // 키워드가 다른 묶음의 표시 줄 표기와 같으면(묶음 순서가 반대였던 경우) 그 키워드도 확실한 표기로
-    for (const m of merged) {
-        const promote = m.kw.filter(k => merged.some(o => o !== m && o.forms.some(f => nameKey(f) === nameKey(k))));
-        if (promote.length) { m.forms = uniq([...m.forms, ...promote]); m.kw = m.kw.filter(k => !promote.includes(k)); }
-    }
+    // 여러 인물에 겹치는 검색 키워드나 다른 인물의 이름은 해당 인물의 다른 표기로 제안하지 않습니다.
+    const across = new Map();
+    for (const m of merged) for (const k of new Set([...m.forms, ...m.kw].map(nameKey)))
+        across.set(k, (across.get(k) || 0) + 1);
+    for (const m of merged) m.kw = m.kw.filter(k => across.get(nameKey(k)) === 1);
     return { groups: merged.map(({ forms, kw, src, card }) => ({ forms, kw, src, ...(card ? { card } : {}) })), missed };
 }
 

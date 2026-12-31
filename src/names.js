@@ -27,7 +27,7 @@ export function findByForm(names, form) {
  */
 export function findPendingSame(names, form) {
     const f = norm(form);
-    const p = names.pending.find(x => x.sameAs && norm(x.name) === f);
+    const p = names.pending.find(x => x.sameAs && (!x.seed || seedCanBulk(x)) && norm(x.name) === f);
     return p ? names.list.find(e => e.id === p.sameAs) || null : null;
 }
 
@@ -68,6 +68,8 @@ export function rosterText(names, { max = ROSTER_MAX, text = '' } = {}) {
 export const PROPOSAL_MAX = 200;
 /** 서기가 기록하며 낸 제안 수(카드·로어북에서 가져온 것 제외) */
 export const proposalCount = names => names.pending.filter(x => !x.seed).length;
+// 기존 판에서 키워드가 확정 표기로 들어간 제안까지 일괄 승인하지 않습니다. 명부는 그대로 둡니다.
+export const seedCanBulk = p => !!p.seed && p.seedValidated === true && !p.card;
 
 /**
  * 서기 제안을 대기열에 넣습니다. 이미 명부에 있거나 무시한 표기, 대기 중인 같은 표기는 건너뜁니다.
@@ -118,8 +120,8 @@ export function addSeedGroups(names, groups, langOf = () => '') {
         const fresh = forms.filter(f => !findByForm(names, f));
         const kw = (g.kw || []).filter(f => !findByForm(names, f));
         if (!fresh.length && !kw.length) continue;
-        const keys = new Set([...forms, ...kw].map(norm));
-        const dup = names.pending.find(x => [x.name, ...(x.forms || []), ...(x.kw || [])].some(f => keys.has(norm(f))));
+        const keys = new Set(forms.map(norm));
+        const dup = names.pending.find(x => [x.name, ...(x.forms || [])].some(f => keys.has(norm(f))));
         if (dup) {
             // 이미 대기 중인 제안과 겹치면 표기만 보탭니다.
             const have = new Set([dup.name, ...(dup.forms || [])].map(norm));
@@ -129,9 +131,12 @@ export function addSeedGroups(names, groups, langOf = () => '') {
             dup.src = [...new Set([...(dup.src || []), ...(g.src || [])])];
             continue;
         }
-        const head = fresh[0] || kw[0];
+        const hitIds = [...new Set(hits.map(e => e.id))];
+        if (!fresh.length && hitIds.length !== 1) continue;
+        // Never put an unconfirmed keyword in the mandatory name slot, even when only aliases are new.
+        const head = fresh[0] || hits[0].canon;
         names.pending.push({ id: uid(), name: head, lang: langOf(head), kind: 'person', forms: fresh.filter(f => f !== head), kw: kw.filter(f => f !== head),
-            sameAs: hits[0]?.id || null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', ...(g.card ? { card: true } : {}), at: Date.now() });
+            sameAs: hitIds.length === 1 ? hitIds[0] : null, sameAsText: '', from: null, src: g.src || [], seed: g.ai ? 'ai' : 'scan', seedValidated: true, ...(g.card ? { card: true } : {}), at: Date.now() });
         added++;
     }
     // 사용자가 직접 가져온 제안이라 많아도 버리지 않습니다(창에서는 나눠 보임).
@@ -149,14 +154,15 @@ function putForm(target, form, lang) {
  * 제안 승인. mergeInto가 있으면 그 항목의 다른 표기로, 없으면 새 항목으로.
  * 카드·로어북 묶음 제안은 표기 전부를 넣고, withKw가 false면 키워드에서 온 표기는 뺍니다.
  */
-export function approve(names, pendingId, mergeInto = null, { withKw = true, langOf = null } = {}) {
+export function approve(names, pendingId, mergeInto = null, { withKw = false, selectedKw = null, langOf = null } = {}) {
     const k = names.pending.findIndex(x => x.id === pendingId);
     if (k < 0) return null;
     const p = names.pending[k];
     if (p.forms || p.kw) {
         names.pending.splice(k, 1);
         const lg = f => (langOf ? langOf(f) : '');
-        const all = [p.name, ...(p.forms || []), ...(withKw ? p.kw || [] : [])];
+        const picked = Array.isArray(selectedKw) ? (p.kw || []).filter(k => selectedKw.includes(k)) : (withKw ? p.kw || [] : []);
+        const all = [p.name, ...(p.forms || []), ...picked];
         let target = mergeInto ? names.list.find(e => e.id === mergeInto) : null;
         if (!target) { target = { id: uid(), canon: p.name, kind: p.kind || 'person', forms: lg(p.name) ? { [lg(p.name)]: p.name } : {}, variants: [] }; names.list.push(target); }
         for (const f of all) putForm(target, f, lg(f));

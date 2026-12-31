@@ -9,7 +9,7 @@ import { DiaryWindow } from './src/ui.js';
 import { profileName, testProfile, askScribe, profileLabels } from './src/scribe.js';
 import { episodes, recapEntries, koOf, missingKo, putKo, chunks, TRANSLATE_SYSTEM, buildTranslate, parseTranslate, entryTexts, sceneTexts, bondTexts, tieTexts, briefing, JOURNAL_SYSTEM, buildJournal, parseJournal, untranslated } from './src/reading.js';
 import { track, statusBlock, detectRule, importRule as parseImportedRule, exportForAI, parseStatus, toRegex, allFields } from './src/status.js';
-import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, glossaryLines, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups, koWarnings, KO_FILL_SYSTEM, buildKoFill, parseKoFill, applyKoFill } from './src/names.js';
+import { formsOf, rosterText, addProposals, approve, ignore, cleanEntry, glossaryText, glossaryLines, substitutionText, emptyNames, findByForm, findPendingSame, addSeedGroups, seedCanBulk, koWarnings, KO_FILL_SYSTEM, buildKoFill, parseKoFill, applyKoFill } from './src/names.js';
 import { gatherSources, scanAll, SEED_SYSTEM, buildSeedPrompt, parseSeed, chunkSources, langOf } from './src/seed.js';
 import { nameKey } from './src/namekey.js';
 import { buildBonds, sceneState, sceneText, presentNames, fitBonds, mentionedNames, offstageText, factsForScribe, ledgerForScribe, bondKey, emptyBonds, addPin, removePin, editItem } from './src/bonds.js';
@@ -817,9 +817,9 @@ Object.assign(app, {
     },
     names: () => (state.diary ? names() : null),
     approveName: async (id, mergeInto, opts = {}) => { approve(names(), id, mergeInto || null, { ...opts, langOf }); await saveDiary(state.diary).catch(() => {}); ui.render(); },
-    /** 카드·로어북에서 온 제안을 한 번에 승인(합치기 제안은 그 항목으로, 키워드 표기 포함). 카드 이름뿐인 제안은 인물이 아닐 수 있어 뺍니다. */
+    /** 카드·로어북에서 온 제안을 한 번에 승인(합치기 제안은 그 항목으로, 미확인 키워드 제외). 카드 이름뿐인 제안은 인물이 아닐 수 있어 뺍니다. */
     approveSeeds: async () => {
-        const ids = names().pending.filter(p => p.seed && !p.card).map(p => [p.id, p.sameAs]);
+        const ids = names().pending.filter(seedCanBulk).map(p => [p.id, p.sameAs]);
         for (const [id, into] of ids) approve(names(), id, into || null, { langOf });
         await saveDiary(state.diary).catch(() => {}); ui.render();
         return ids.length;
