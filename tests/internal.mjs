@@ -1334,7 +1334,7 @@ console.log('[v0.6.8 — 카드·로어북에서 이름 미리 잡기]');
     const sources = [
         { label: '카드 天下: 설명', text: '天下大亂之時。', cardName: '天下', title: '天下' },
         { label: '로어북 A: 韓瑞', ...lore },
-        { label: '로어북 A: 한서 메모', text: '이름: 한서\n별명: 강남의 백의', keys: [] },
+        { label: '로어북 A: 한서 메모', text: '이름: 한서 (韓瑞)\n별명: 강남의 백의', keys: [] },
         { label: '로어북 A: 정원', text: '이름: 정원 (程遠)\n자: 치원', keys: ['정원', '程遠', '致遠'] },
         { label: '로어북 A: 낙양', text: '후한의 수도. 황궁이 있다.', keys: ['낙양', '洛陽'] },
         { label: '로어북 A: 두 사람', text: '이름: 대교\n이름: 소교', keys: ['대교', '소교', '교씨 자매'] },
@@ -1352,7 +1352,7 @@ console.log('[v0.6.8 — 카드·로어북에서 이름 미리 잡기]');
     ok(N.addSeedGroups(names, r.groups, Sd.langOf) === r.groups.length, '묶음 제안');
     ok(N.addSeedGroups(names, r.groups, Sd.langOf) === 0, '다시 가져와도 중복 제안 없음');
     const pz = names.pending.find(x => x.name === '韓瑞');
-    const ez = N.approve(names, pz.id, null, { langOf: Sd.langOf });
+    const ez = N.approve(names, pz.id, null, { selectedKw: ['서지'], langOf: Sd.langOf });
     ok(ez.forms.zh === '韓瑞' && ez.forms.ko === '한서' && ez.variants.includes('瑞之') && ez.variants.includes('서지'), '승인하면 표기를 언어 칸·다른 표기로', JSON.stringify(ez));
     const pl = names.pending.find(x => x.name === '정원');
     const el = N.approve(names, pl.id, null, { withKw: false, langOf: Sd.langOf });
@@ -1793,7 +1793,7 @@ console.log('[v0.6.17 — 같은 이름의 다른 인물]');
     ok(Sd.plainKeys('/Row(an|en)/').join() === '/Row(an|en)/' && Sd.plainKeys('/a.*b/').join() === '/a.*b/' && Sd.plainKeys('Rowan').join() === 'Rowan', '풀 수 없는 정규식은 그대로');
     const m = N.emptyNames(); m.list.push({ id: 'r', canon: 'Rowan Hale', kind: 'person', forms: { en: 'Rowan Hale' }, variants: ['Rowan', '로완'] });
     N.addSeedGroups(m, Sd.scanAll([lore[0]], 5).groups, Sd.langOf);
-    ok(m.pending.length === 1 && m.pending[0].name === 'ローワン', '이미 있는 인물에는 빠진 표기만 제안');
+    ok(m.pending.length === 1 && m.pending[0].name === 'Rowan Hale' && m.pending[0].kw.includes('ローワン'), '이미 있는 인물에는 빠진 표기만 제안');
     ok(m.pending[0].sameAs === 'r', '그 인물에 더하는 제안으로 둠');
     // 카드 이름
     const c = Sd.scanAll([{ label: '카드', text: 'A gatehouse.', cardName: 'Gatehouse', title: 'Gatehouse' }], 5).groups[0];
@@ -1806,7 +1806,7 @@ console.log('[v0.6.17 — 같은 이름의 다른 인물]');
     await boot(env, {});
     const app = globalThis.__bimangrok;
     await app.seedNames({ ai: false });
-    ok(await app.approveSeeds() === 1 && env.diary().names.list.map(e => e.canon).join() === 'Orla' && env.diary().names.list[0].forms.ja === 'オーラ' && env.diary().names.pending[0].card, '모두 승인에서 카드 이름은 빠짐', JSON.stringify(env.diary().names));
+    ok(await app.approveSeeds() === 1 && env.diary().names.list.map(e => e.canon).join() === 'Orla' && !env.diary().names.list[0].forms.ja && env.diary().names.pending[0].card, '모두 승인에서 카드 이름과 미확인 키워드는 빠짐', JSON.stringify(env.diary().names));
 }
 
 console.log(`\n통과 ${passed} · 실패 ${failed}`);
